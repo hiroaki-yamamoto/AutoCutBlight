@@ -1,5 +1,3 @@
-using System;
-using System.Threading;
 using AutoCutBlight.Core;
 using Verse;
 
@@ -10,7 +8,7 @@ namespace AutoCutBlight {
   /// language.
   /// </summary>
   public static class AutoCutBlightLocalization {
-    private static readonly Lock SyncLock = new();
+    private static readonly Lock InitLock = new();
     private static readonly KeyedTranslationCatalog Catalog = new();
     private static bool initialized;
 
@@ -25,9 +23,9 @@ namespace AutoCutBlight {
           modRootDir,
           typeof(AutoCutBlightLocalization).Assembly.Location
         );
-      lock (SyncLock) {
+      lock (InitLock) {
         Catalog.SetLanguagesRootDir(languagesRoot);
-        initialized = true;
+        Volatile.Write(ref initialized, true);
       }
     }
 
@@ -38,7 +36,19 @@ namespace AutoCutBlight {
     /// <param name="key">Translation key.</param>
     /// <returns>Translated <see cref="TaggedString"/>.</returns>
     public static TaggedString Translate(string key) {
-      return TranslateWithArgs(key);
+      if (string.IsNullOrEmpty(key)) {
+        return TaggedString.Empty;
+      }
+
+      LoadedLanguage? activeLanguage = LanguageDatabase.activeLanguage;
+      if (
+        activeLanguage != null
+        && activeLanguage.HaveTextForKey(key, allowPlaceholders: false)
+      ) {
+        return Translator.Translate(key);
+      }
+
+      return TranslateFallback(key, activeLanguage, null);
     }
 
     /// <summary>
@@ -49,7 +59,19 @@ namespace AutoCutBlight {
     /// <param name="arg1">First format argument.</param>
     /// <returns>Translated and formatted <see cref="TaggedString"/>.</returns>
     public static TaggedString Translate(string key, NamedArgument arg1) {
-      return TranslateWithArgs(key, arg1);
+      if (string.IsNullOrEmpty(key)) {
+        return TaggedString.Empty;
+      }
+
+      LoadedLanguage? activeLanguage = LanguageDatabase.activeLanguage;
+      if (
+        activeLanguage != null
+        && activeLanguage.HaveTextForKey(key, allowPlaceholders: false)
+      ) {
+        return TranslatorFormattedStringExtensions.Translate(key, arg1);
+      }
+
+      return TranslateFallback(key, activeLanguage, [arg1.arg]);
     }
 
     /// <summary>
@@ -63,13 +85,10 @@ namespace AutoCutBlight {
       string key,
       params NamedArgument[] args
     ) {
-      return TranslateWithArgs(key, args);
-    }
+      if (args == null || args.Length == 0) {
+        return Translate(key);
+      }
 
-    private static TaggedString TranslateWithArgs(
-      string key,
-      params NamedArgument[] args
-    ) {
       if (string.IsNullOrEmpty(key)) {
         return TaggedString.Empty;
       }
@@ -79,14 +98,19 @@ namespace AutoCutBlight {
         activeLanguage != null
         && activeLanguage.HaveTextForKey(key, allowPlaceholders: false)
       ) {
-        return args.Length == 0
-          ? Translator.Translate(key)
-          : TranslatorFormattedStringExtensions.Translate(key, args);
+        return TranslatorFormattedStringExtensions.Translate(key, args);
       }
 
+      return TranslateFallback(key, activeLanguage, ExtractRawArgs(args));
+    }
+
+    private static TaggedString TranslateFallback(
+      string key,
+      LoadedLanguage? activeLanguage,
+      object?[]? rawArgs
+    ) {
       EnsureInitialized();
 
-      object?[]? rawArgs = ExtractRawArgs(args);
       string resolved = Catalog.Translate(
         key,
         activeLanguage?.folderName,
@@ -105,7 +129,11 @@ namespace AutoCutBlight {
     }
 
     private static void EnsureInitialized() {
-      lock (SyncLock) {
+      if (Volatile.Read(ref initialized)) {
+        return;
+      }
+
+      lock (InitLock) {
         if (initialized) {
           return;
         }
@@ -115,15 +143,11 @@ namespace AutoCutBlight {
             typeof(AutoCutBlightLocalization).Assembly.Location
           );
         Catalog.SetLanguagesRootDir(languagesRoot);
-        initialized = true;
+        Volatile.Write(ref initialized, true);
       }
     }
 
-    private static object?[]? ExtractRawArgs(NamedArgument[] args) {
-      if (args == null || args.Length == 0) {
-        return null;
-      }
-
+    private static object?[] ExtractRawArgs(NamedArgument[] args) {
       object?[] raw = new object?[args.Length];
       for (int i = 0; i < args.Length; i++) {
         raw[i] = args[i].arg;

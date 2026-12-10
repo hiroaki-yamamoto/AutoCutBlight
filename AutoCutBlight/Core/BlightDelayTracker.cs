@@ -1,16 +1,16 @@
-using System;
-using System.Collections.Generic;
-using System.Threading;
-
 namespace AutoCutBlight.Core {
   /// <summary>
   /// Thread-safe tracker mapping active blight keys to their occurrence ticks
   /// and evaluating which entries have reached the configured cut delay.
+  /// Maintains tick-ordered buckets so <see cref="HasDue"/> runs in O(1) time
+  /// and <see cref="CollectDue"/> visits only due entries (O(K)).
   /// </summary>
   /// <typeparam name="TKey">Non-null key identifying a blight.</typeparam>
   public sealed class BlightDelayTracker<TKey> where TKey : notnull {
     private readonly Lock syncLock = new();
     private readonly Dictionary<TKey, int> spawnTicks = new();
+    private readonly SortedDictionary<int, HashSet<TKey>> tickBuckets = new();
+    private int minSpawnTick;
 
     /// <summary>
     /// Gets the number of currently tracked blight entries.
@@ -20,6 +20,20 @@ namespace AutoCutBlight.Core {
         lock (syncLock) {
           return spawnTicks.Count;
         }
+      }
+    }
+
+    /// <summary>
+    /// Checks in O(1) time whether at least one tracked entry has reached
+    /// <paramref name="delayTicks"/> as of <paramref name="currentTick"/>.
+    /// </summary>
+    /// <param name="currentTick">Current game tick.</param>
+    /// <param name="delayTicks">Required delay in game ticks.</param>
+    /// <returns><c>true</c> if any tracked entry is due.</returns>
+    public bool HasDue(int currentTick, int delayTicks) {
+      lock (syncLock) {
+        return spawnTicks.Count > 0
+          && (long)currentTick - minSpawnTick >= delayTicks;
       }
     }
 
@@ -39,11 +53,15 @@ namespace AutoCutBlight.Core {
     ) {
       ArgumentNullException.ThrowIfNull(key);
       lock (syncLock) {
-        if (overwriteExisting) {
-          spawnTicks[key] = spawnTick;
-        } else {
-          spawnTicks.TryAdd(key, spawnTick);
+        if (spawnTicks.TryGetValue(key, out int existingTick)) {
+          if (!overwriteExisting || existingTick == spawnTick) {
+            return;
+          }
+          RemoveFromBucketLocked(existingTick, key);
         }
+
+        spawnTicks[key] = spawnTick;
+        AddToBucketLocked(spawnTick, key);
       }
     }
 
@@ -57,7 +75,31 @@ namespace AutoCutBlight.Core {
         return false;
       }
       lock (syncLock) {
-        return spawnTicks.Remove(key);
+        if (!spawnTicks.Remove(key, out int existingTick)) {
+          return false;
+        }
+        RemoveFromBucketLocked(existingTick, key);
+        return true;
+      }
+    }
+
+    /// <summary>
+    /// Removes a blight entry and returns its recorded occurrence tick.
+    /// </summary>
+    /// <param name="key">Blight identifier to remove.</param>
+    /// <param name="spawnTick">Recorded occurrence tick if found.</param>
+    /// <returns><c>true</c> if the entry existed and was removed.</returns>
+    public bool TryRemove(TKey key, out int spawnTick) {
+      if (key is null) {
+        spawnTick = 0;
+        return false;
+      }
+      lock (syncLock) {
+        if (!spawnTicks.Remove(key, out spawnTick)) {
+          return false;
+        }
+        RemoveFromBucketLocked(spawnTick, key);
+        return true;
       }
     }
 
@@ -80,7 +122,8 @@ namespace AutoCutBlight.Core {
     /// <summary>
     /// Populates <paramref name="dueResults"/> with all tracked keys whose
     /// elapsed ticks since occurrence are at least
-    /// <paramref name="delayTicks"/>.
+    /// <paramref name="delayTicks"/>. Runs in O(1) when nothing is due and
+    /// O(K) for K due entries.
     /// </summary>
     /// <param name="currentTick">Current game tick.</param>
     /// <param name="delayTicks">Required delay in game ticks.</param>
@@ -96,13 +139,20 @@ namespace AutoCutBlight.Core {
       dueResults.Clear();
 
       lock (syncLock) {
-        if (spawnTicks.Count == 0) {
+        if (
+          spawnTicks.Count == 0
+          || (long)currentTick - minSpawnTick < delayTicks
+        ) {
           return;
         }
-        foreach (KeyValuePair<TKey, int> entry in spawnTicks) {
-          long elapsed = (long)currentTick - entry.Value;
-          if (elapsed >= delayTicks) {
-            dueResults.Add(entry.Key);
+
+        long maxDueTick = (long)currentTick - delayTicks;
+        foreach (KeyValuePair<int, HashSet<TKey>> bucket in tickBuckets) {
+          if (bucket.Key > maxDueTick) {
+            break;
+          }
+          foreach (TKey key in bucket.Value) {
+            dueResults.Add(key);
           }
         }
       }
@@ -126,12 +176,23 @@ namespace AutoCutBlight.Core {
     }
 
     /// <summary>
-    /// Copies all tracked entries into <paramref name="destination"/>.
+    /// Copies all tracked entries into <paramref name="destination"/>,
+    /// replacing any previous contents.
     /// </summary>
     /// <param name="destination">Dictionary to populate.</param>
     public void CopyEntriesTo(Dictionary<TKey, int> destination) {
       ArgumentNullException.ThrowIfNull(destination);
       destination.Clear();
+      AddEntriesTo(destination);
+    }
+
+    /// <summary>
+    /// Merges all tracked entries into <paramref name="destination"/> without
+    /// clearing existing keys.
+    /// </summary>
+    /// <param name="destination">Dictionary to merge entries into.</param>
+    public void AddEntriesTo(Dictionary<TKey, int> destination) {
+      ArgumentNullException.ThrowIfNull(destination);
       lock (syncLock) {
         foreach (KeyValuePair<TKey, int> entry in spawnTicks) {
           destination[entry.Key] = entry.Value;
@@ -147,10 +208,20 @@ namespace AutoCutBlight.Core {
       ArgumentNullException.ThrowIfNull(entries);
       lock (syncLock) {
         spawnTicks.Clear();
+        tickBuckets.Clear();
+        minSpawnTick = 0;
         foreach (KeyValuePair<TKey, int> entry in entries) {
-          if (entry.Key is not null) {
-            spawnTicks[entry.Key] = entry.Value;
+          if (entry.Key is null) {
+            continue;
           }
+          if (spawnTicks.TryGetValue(entry.Key, out int existingTick)) {
+            if (existingTick == entry.Value) {
+              continue;
+            }
+            RemoveFromBucketLocked(existingTick, entry.Key);
+          }
+          spawnTicks[entry.Key] = entry.Value;
+          AddToBucketLocked(entry.Value, entry.Key);
         }
       }
     }
@@ -161,6 +232,49 @@ namespace AutoCutBlight.Core {
     public void Clear() {
       lock (syncLock) {
         spawnTicks.Clear();
+        tickBuckets.Clear();
+        minSpawnTick = 0;
+      }
+    }
+
+    private void AddToBucketLocked(int spawnTick, TKey key) {
+      bool wasEmpty = tickBuckets.Count == 0;
+      if (!tickBuckets.TryGetValue(spawnTick, out HashSet<TKey>? bucket)) {
+        bucket = new HashSet<TKey>();
+        tickBuckets[spawnTick] = bucket;
+      }
+      bucket.Add(key);
+
+      if (wasEmpty || spawnTick < minSpawnTick) {
+        minSpawnTick = spawnTick;
+      }
+    }
+
+    private void RemoveFromBucketLocked(int spawnTick, TKey key) {
+      if (!tickBuckets.TryGetValue(spawnTick, out HashSet<TKey>? bucket)) {
+        return;
+      }
+      bucket.Remove(key);
+      if (bucket.Count > 0) {
+        return;
+      }
+
+      tickBuckets.Remove(spawnTick);
+      if (spawnTick == minSpawnTick) {
+        RefreshMinSpawnTickLocked();
+      }
+    }
+
+    private void RefreshMinSpawnTickLocked() {
+      if (tickBuckets.Count == 0) {
+        minSpawnTick = 0;
+        return;
+      }
+
+      using SortedDictionary<int, HashSet<TKey>>.KeyCollection.Enumerator
+        enumerator = tickBuckets.Keys.GetEnumerator();
+      if (enumerator.MoveNext()) {
+        minSpawnTick = enumerator.Current;
       }
     }
   }

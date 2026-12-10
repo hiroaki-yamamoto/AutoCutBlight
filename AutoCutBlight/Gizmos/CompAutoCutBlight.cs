@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using RimWorld;
 using Verse;
 
@@ -8,12 +7,12 @@ namespace AutoCutBlight {
   /// palette button for plant-growing facilities.
   /// </summary>
   public sealed class CompAutoCutBlight : ThingComp {
-    private bool autoCutEnabled = true;
+    private int autoCutEnabled = 1;
 
     /// <summary>
     /// Gets whether automatic blight cutting is enabled for this building.
     /// </summary>
-    public bool AutoCutEnabled => autoCutEnabled;
+    public bool AutoCutEnabled => Volatile.Read(ref autoCutEnabled) != 0;
 
     /// <summary>
     /// Sets whether automatic blight cutting is enabled and evaluates due
@@ -21,17 +20,23 @@ namespace AutoCutBlight {
     /// </summary>
     /// <param name="enabled">New toggle state.</param>
     public void SetAutoCutEnabled(bool enabled) {
-      autoCutEnabled = enabled;
-      if (enabled && parent != null && parent.Spawned) {
+      bool wasEnabled =
+        Interlocked.Exchange(ref autoCutEnabled, enabled ? 1 : 0) != 0;
+      if (enabled && !wasEnabled && parent != null && parent.Spawned) {
         MapComponent_AutoCutBlight.GetForMap(parent.Map)
-          ?.EvaluateDueBlights(AutoCutBlightMod.Settings.CutDelayTicks);
+          ?.EvaluateDueBlights(
+            AutoCutBlightMod.Settings.CutDelayTicks,
+            includeDeferred: true
+          );
       }
     }
 
     /// <inheritdoc/>
     public override void PostExposeData() {
       base.PostExposeData();
-      Scribe_Values.Look(ref autoCutEnabled, "autoCutEnabled", true);
+      bool enabled = AutoCutEnabled;
+      Scribe_Values.Look(ref enabled, "autoCutEnabled", true);
+      Volatile.Write(ref autoCutEnabled, enabled ? 1 : 0);
     }
 
     /// <inheritdoc/>
@@ -42,7 +47,7 @@ namespace AutoCutBlight {
 
       if (parent is IPlantToGrowSettable) {
         yield return new Command_AutoCutBlight(
-          () => autoCutEnabled,
+          () => AutoCutEnabled,
           SetAutoCutEnabled
         );
       }

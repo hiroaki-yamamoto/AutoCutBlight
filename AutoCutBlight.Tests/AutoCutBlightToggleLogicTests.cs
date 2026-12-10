@@ -9,7 +9,7 @@ namespace AutoCutBlight.Tests {
     [Fact]
     public void ResolveGroupTargetState_AllEnabled_ReturnsFalse() {
       bool target = AutoCutBlightToggleLogic.ResolveGroupTargetState(
-        new[] { true, true, true }
+        [true, true, true]
       );
       Assert.False(target);
     }
@@ -17,7 +17,7 @@ namespace AutoCutBlight.Tests {
     [Fact]
     public void ResolveGroupTargetState_AllDisabled_ReturnsTrue() {
       bool target = AutoCutBlightToggleLogic.ResolveGroupTargetState(
-        new[] { false, false }
+        [false, false]
       );
       Assert.True(target);
     }
@@ -25,21 +25,17 @@ namespace AutoCutBlight.Tests {
     [Fact]
     public void ResolveGroupTargetState_MixedStates_ReturnsTrue() {
       Assert.True(
-        AutoCutBlightToggleLogic.ResolveGroupTargetState(
-          new[] { true, false, true }
-        )
+        AutoCutBlightToggleLogic.ResolveGroupTargetState([true, false, true])
       );
       Assert.True(
-        AutoCutBlightToggleLogic.ResolveGroupTargetState(
-          new[] { false, true }
-        )
+        AutoCutBlightToggleLogic.ResolveGroupTargetState([false, true])
       );
     }
 
     [Fact]
     public void ResolveGroupTargetState_Empty_ReturnsTrue() {
       bool target = AutoCutBlightToggleLogic.ResolveGroupTargetState(
-        System.Array.Empty<bool>()
+        Array.Empty<bool>()
       );
       Assert.True(target);
     }

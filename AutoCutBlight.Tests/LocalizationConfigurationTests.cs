@@ -1,8 +1,5 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using System.Xml.Linq;
+using AutoCutBlight.Core;
 using Xunit;
 
 namespace AutoCutBlight.Tests {
@@ -10,25 +7,12 @@ namespace AutoCutBlight.Tests {
   /// Verifies mod folder loading configuration and keyed language files.
   /// </summary>
   public sealed class LocalizationConfigurationTests {
-    private static readonly string[] ExpectedLanguages = {
+    private static readonly string[] ExpectedLanguages = [
       "English",
       "Japanese",
       "ChineseTraditional",
       "Korean"
-    };
-
-    private static readonly string[] ExpectedKeys = {
-      "AutoCutBlight.SettingsTitle",
-      "AutoCutBlight.CutDelayLabel",
-      "AutoCutBlight.CutDelayTooltip",
-      "AutoCutBlight.TicksPerHourInfo",
-      "AutoCutBlight.CutDelayRangeNote",
-      "AutoCutBlight.NotifyOnAutoCutLabel",
-      "AutoCutBlight.NotifyOnAutoCutTooltip",
-      "AutoCutBlight.AutoCutMessage",
-      "AutoCutBlight.GizmoLabel",
-      "AutoCutBlight.GizmoDesc"
-    };
+    ];
 
     [Fact]
     public void LoadFolders_IncludesRootAndVersion17() {
@@ -65,7 +49,10 @@ namespace AutoCutBlight.Tests {
     [Fact]
     public void KeyedLanguageFiles_ExistAndDefineAllExpectedKeys() {
       string repoRoot = FindRepoRoot();
-      HashSet<string> expected = new(ExpectedKeys, StringComparer.Ordinal);
+      HashSet<string> expected = new(
+        AutoCutBlightLocalizationKeys.AllKeys,
+        StringComparer.Ordinal
+      );
 
       foreach (string language in ExpectedLanguages) {
         string xmlPath = Path.Combine(

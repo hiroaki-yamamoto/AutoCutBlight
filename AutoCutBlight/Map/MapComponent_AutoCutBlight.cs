@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using AutoCutBlight.Core;
 using RimWorld;
 using Verse;
@@ -9,7 +8,11 @@ namespace AutoCutBlight {
   /// triggers automatic <see cref="DesignationDefOf.CutPlant"/> designations.
   /// </summary>
   public sealed class MapComponent_AutoCutBlight : MapComponent {
-    private readonly BlightDelayTracker<Blight> blightTracker = new();
+    // Lock acquisition order: evalLock -> zoneLock / tracker locks.
+    private readonly Lock evalLock = new();
+    private readonly Lock zoneLock = new();
+    private readonly BlightDelayTracker<Blight> pendingBlights = new();
+    private readonly BlightDelayTracker<Blight> deferredBlights = new();
     private readonly List<Blight> scratchKeys = new();
     private readonly List<Blight> scratchDueBlights = new();
     private readonly List<Thing> scratchMarkedPlants = new();
@@ -43,7 +46,12 @@ namespace AutoCutBlight {
     /// <param name="zone">Growing zone to query.</param>
     /// <returns><c>true</c> if auto-cutting is enabled.</returns>
     public bool IsAutoCutEnabled(Zone_Growing? zone) {
-      return zone != null && !disabledZoneIds.Contains(zone.ID);
+      if (zone == null) {
+        return false;
+      }
+      lock (zoneLock) {
+        return !disabledZoneIds.Contains(zone.ID);
+      }
     }
 
     /// <summary>
@@ -57,11 +65,21 @@ namespace AutoCutBlight {
       if (zone == null) {
         return;
       }
-      if (enabled) {
-        disabledZoneIds.Remove(zone.ID);
-        EvaluateDueBlights(AutoCutBlightMod.Settings.CutDelayTicks);
-      } else {
-        disabledZoneIds.Add(zone.ID);
+
+      bool becameEnabled = false;
+      lock (zoneLock) {
+        if (enabled) {
+          becameEnabled = disabledZoneIds.Remove(zone.ID);
+        } else {
+          disabledZoneIds.Add(zone.ID);
+        }
+      }
+
+      if (becameEnabled) {
+        EvaluateDueBlights(
+          AutoCutBlightMod.Settings.CutDelayTicks,
+          includeDeferred: true
+        );
       }
     }
 
@@ -70,7 +88,10 @@ namespace AutoCutBlight {
     /// </summary>
     /// <param name="zone">Deregistered zone.</param>
     public void NotifyZoneDeregistered(Zone? zone) {
-      if (zone != null) {
+      if (zone == null) {
+        return;
+      }
+      lock (zoneLock) {
         disabledZoneIds.Remove(zone.ID);
       }
     }
@@ -91,79 +112,121 @@ namespace AutoCutBlight {
       if (blight == null) {
         return;
       }
-      blightTracker.Record(
-        blight,
-        currentTick,
-        overwriteExisting: !respawningAfterLoad
-      );
+
+      if (!respawningAfterLoad) {
+        deferredBlights.Remove(blight);
+        pendingBlights.Record(blight, currentTick, overwriteExisting: true);
+        return;
+      }
+
+      if (!deferredBlights.TryGetSpawnTick(blight, out _)) {
+        pendingBlights.Record(blight, currentTick, overwriteExisting: false);
+      }
     }
 
     /// <summary>
-    /// Removes a despawned blight from pending tracking.
+    /// Removes a despawned blight from pending and deferred tracking.
     /// </summary>
     /// <param name="blight">Despawned blight instance.</param>
     public void NotifyBlightDespawned(Blight? blight) {
-      if (blight != null) {
-        blightTracker.Remove(blight);
+      if (blight == null) {
+        return;
       }
+      pendingBlights.Remove(blight);
+      deferredBlights.Remove(blight);
     }
 
     /// <inheritdoc/>
     public override void FinalizeInit() {
       base.FinalizeInit();
-      PruneStaleZoneIds();
-      PruneInvalidBlights();
+      lock (evalLock) {
+        PruneStaleZoneIds();
+        PruneInvalidBlightsLocked(pendingBlights);
+        PruneInvalidBlightsLocked(deferredBlights);
+      }
     }
 
     /// <inheritdoc/>
     public override void ExposeData() {
       base.ExposeData();
 
-      if (Scribe.mode == LoadSaveMode.Saving) {
-        PruneStaleZoneIds();
-        PruneInvalidBlights();
-        scribeBlightTicks ??= new Dictionary<Blight, int>();
-        blightTracker.CopyEntriesTo(scribeBlightTicks);
-      }
+      lock (evalLock) {
+        HashSet<int>? scribeDisabledZoneIds = null;
 
-      Scribe_Collections.Look(
-        ref disabledZoneIds,
-        "disabledZoneIds",
-        LookMode.Value
-      );
-      Scribe_Collections.Look(
-        ref scribeBlightTicks,
-        "blightSpawnTicks",
-        LookMode.Reference,
-        LookMode.Value,
-        ref tmpBlightKeys,
-        ref tmpBlightValues
-      );
+        if (Scribe.mode == LoadSaveMode.Saving) {
+          PruneStaleZoneIds();
+          PruneInvalidBlightsLocked(pendingBlights);
+          PruneInvalidBlightsLocked(deferredBlights);
 
-      disabledZoneIds ??= new HashSet<int>();
+          lock (zoneLock) {
+            scribeDisabledZoneIds = new HashSet<int>(disabledZoneIds);
+          }
 
-      if (Scribe.mode == LoadSaveMode.PostLoadInit) {
-        if (scribeBlightTicks != null) {
-          blightTracker.ReplaceAll(scribeBlightTicks);
-          scribeBlightTicks.Clear();
-        } else {
-          blightTracker.Clear();
+          scribeBlightTicks ??= new Dictionary<Blight, int>();
+          pendingBlights.CopyEntriesTo(scribeBlightTicks);
+          deferredBlights.AddEntriesTo(scribeBlightTicks);
+        } else if (Scribe.mode != LoadSaveMode.LoadingVars) {
+          lock (zoneLock) {
+            scribeDisabledZoneIds = disabledZoneIds;
+          }
         }
-        tmpBlightKeys?.Clear();
-        tmpBlightValues?.Clear();
-        PruneStaleZoneIds();
-        PruneInvalidBlights();
-      } else if (Scribe.mode == LoadSaveMode.Saving) {
-        scribeBlightTicks?.Clear();
+
+        Scribe_Collections.Look(
+          ref scribeDisabledZoneIds,
+          "disabledZoneIds",
+          LookMode.Value
+        );
+        Scribe_Collections.Look(
+          ref scribeBlightTicks,
+          "blightSpawnTicks",
+          LookMode.Reference,
+          LookMode.Value,
+          ref tmpBlightKeys,
+          ref tmpBlightValues
+        );
+
+        if (Scribe.mode == LoadSaveMode.LoadingVars) {
+          lock (zoneLock) {
+            disabledZoneIds = scribeDisabledZoneIds ?? new HashSet<int>();
+          }
+        } else if (Scribe.mode == LoadSaveMode.PostLoadInit) {
+          lock (zoneLock) {
+            disabledZoneIds ??= new HashSet<int>();
+          }
+
+          if (scribeBlightTicks != null) {
+            pendingBlights.ReplaceAll(scribeBlightTicks);
+            scribeBlightTicks.Clear();
+          } else {
+            pendingBlights.Clear();
+          }
+          deferredBlights.Clear();
+          tmpBlightKeys?.Clear();
+          tmpBlightValues?.Clear();
+          PruneStaleZoneIds();
+          PruneInvalidBlightsLocked(pendingBlights);
+        } else if (Scribe.mode == LoadSaveMode.Saving) {
+          scribeBlightTicks?.Clear();
+        }
       }
     }
 
     /// <inheritdoc/>
     public override void MapComponentTick() {
-      if (blightTracker.Count == 0) {
+      int currentTick = GenTicks.TicksGame;
+      int delayTicks = AutoCutBlightMod.Settings.CutDelayTicks;
+      bool includeDeferred =
+        (currentTick % GenTicks.TickRareInterval) == 0
+        && deferredBlights.Count > 0;
+
+      if (
+        !pendingBlights.HasDue(currentTick, delayTicks)
+        && !includeDeferred
+      ) {
         return;
       }
-      EvaluateDueBlights(AutoCutBlightMod.Settings.CutDelayTicks);
+
+      EvaluateDueBlights(delayTicks, includeDeferred);
     }
 
     /// <summary>
@@ -171,31 +234,90 @@ namespace AutoCutBlight {
     /// designates eligible blighted plants for cutting.
     /// </summary>
     /// <param name="delayTicks">Configured cut delay in game ticks.</param>
-    public void EvaluateDueBlights(int delayTicks) {
-      if (blightTracker.Count == 0) {
-        return;
-      }
-
-      PruneInvalidBlights();
-      if (blightTracker.Count == 0) {
-        return;
-      }
-
+    /// <param name="includeDeferred">
+    /// Whether to also re-evaluate previously ineligible due blights.
+    /// </param>
+    public void EvaluateDueBlights(
+      int delayTicks,
+      bool includeDeferred = true
+    ) {
       int currentTick = GenTicks.TicksGame;
-      blightTracker.CollectDue(currentTick, delayTicks, scratchDueBlights);
-      if (scratchDueBlights.Count == 0) {
+      bool hasPendingDue = pendingBlights.HasDue(currentTick, delayTicks);
+      bool hasDeferredDue =
+        includeDeferred && deferredBlights.HasDue(currentTick, delayTicks);
+      if (!hasPendingDue && !hasDeferredDue) {
         return;
       }
 
-      scratchMarkedPlants.Clear();
+      lock (evalLock) {
+        scratchMarkedPlants.Clear();
+
+        if (
+          includeDeferred
+          && deferredBlights.HasDue(currentTick, delayTicks)
+        ) {
+          ProcessTrackerLocked(
+            deferredBlights,
+            currentTick,
+            delayTicks,
+            deferWhenIneligible: false
+          );
+        }
+
+        if (pendingBlights.HasDue(currentTick, delayTicks)) {
+          ProcessTrackerLocked(
+            pendingBlights,
+            currentTick,
+            delayTicks,
+            deferWhenIneligible: true
+          );
+        }
+
+        if (
+          scratchMarkedPlants.Count > 0
+          && AutoCutBlightMod.Settings.NotifyOnAutoCut
+        ) {
+          Messages.Message(
+            AutoCutBlightLocalization.Translate(
+              AutoCutBlightLocalizationKeys.AutoCutMessage,
+              scratchMarkedPlants.Count
+            ),
+            new LookTargets(scratchMarkedPlants),
+            MessageTypeDefOf.NeutralEvent
+          );
+        }
+
+        scratchMarkedPlants.Clear();
+        scratchDueBlights.Clear();
+      }
+    }
+
+    private void ProcessTrackerLocked(
+      BlightDelayTracker<Blight> tracker,
+      int currentTick,
+      int delayTicks,
+      bool deferWhenIneligible
+    ) {
+      tracker.CollectDue(currentTick, delayTicks, scratchDueBlights);
       for (int i = 0; i < scratchDueBlights.Count; i++) {
         Blight blight = scratchDueBlights[i];
         Plant? plant = blight.Plant;
         if (!IsValidBlightedPlant(blight, plant)) {
-          blightTracker.Remove(blight);
+          tracker.Remove(blight);
           continue;
         }
+
         if (!IsPlantEligible(plant!)) {
+          if (
+            deferWhenIneligible
+            && tracker.TryRemove(blight, out int spawnTick)
+          ) {
+            deferredBlights.Record(
+              blight,
+              spawnTick,
+              overwriteExisting: false
+            );
+          }
           continue;
         }
 
@@ -205,7 +327,7 @@ namespace AutoCutBlight {
             DesignationDefOf.CutPlant
           ) != null
         ) {
-          blightTracker.Remove(blight);
+          tracker.Remove(blight);
           continue;
         }
 
@@ -216,36 +338,23 @@ namespace AutoCutBlight {
         map.designationManager.AddDesignation(
           new Designation(plant, DesignationDefOf.CutPlant)
         );
-        blightTracker.Remove(blight);
+        tracker.Remove(blight);
         scratchMarkedPlants.Add(plant!);
       }
-
-      if (
-        scratchMarkedPlants.Count > 0
-        && AutoCutBlightMod.Settings.NotifyOnAutoCut
-      ) {
-        Messages.Message(
-          AutoCutBlightLocalization.Translate(
-            "AutoCutBlight.AutoCutMessage",
-            scratchMarkedPlants.Count
-          ),
-          new LookTargets(scratchMarkedPlants),
-          MessageTypeDefOf.NeutralEvent
-        );
-      }
-
-      scratchMarkedPlants.Clear();
-      scratchDueBlights.Clear();
     }
 
     private bool IsPlantEligible(Plant plant) {
       IntVec3 cell = plant.Position;
-      Zone? zone = map.zoneManager.ZoneAt(cell);
+      Zone? zone = map.zoneManager?.ZoneAt(cell);
       if (zone is Zone_Growing growingZone && IsAutoCutEnabled(growingZone)) {
         return true;
       }
 
-      List<Thing> things = map.thingGrid.ThingsListAtFast(cell);
+      List<Thing>? things = map.thingGrid?.ThingsListAtFast(cell);
+      if (things == null) {
+        return false;
+      }
+
       for (int i = 0; i < things.Count; i++) {
         if (
           things[i] is Building building
@@ -261,28 +370,39 @@ namespace AutoCutBlight {
       return false;
     }
 
-    private void PruneInvalidBlights() {
-      blightTracker.CopyKeysTo(scratchKeys);
+    private void PruneInvalidBlightsLocked(
+      BlightDelayTracker<Blight> tracker
+    ) {
+      if (tracker.Count == 0) {
+        return;
+      }
+      tracker.CopyKeysTo(scratchKeys);
       for (int i = 0; i < scratchKeys.Count; i++) {
         Blight blight = scratchKeys[i];
         if (!IsValidBlightedPlant(blight, blight?.Plant)) {
-          blightTracker.Remove(blight!);
+          tracker.Remove(blight!);
         }
       }
       scratchKeys.Clear();
     }
 
     private void PruneStaleZoneIds() {
-      if (disabledZoneIds.Count == 0 || map.zoneManager == null) {
+      if (map.zoneManager == null) {
         return;
       }
 
-      List<Zone> zones = map.zoneManager.AllZones;
-      HashSet<int> activeZoneIds = new(zones.Count);
-      for (int i = 0; i < zones.Count; i++) {
-        activeZoneIds.Add(zones[i].ID);
+      lock (zoneLock) {
+        if (disabledZoneIds.Count == 0) {
+          return;
+        }
+
+        List<Zone> zones = map.zoneManager.AllZones;
+        HashSet<int> activeZoneIds = new(zones.Count);
+        for (int i = 0; i < zones.Count; i++) {
+          activeZoneIds.Add(zones[i].ID);
+        }
+        disabledZoneIds.IntersectWith(activeZoneIds);
       }
-      disabledZoneIds.IntersectWith(activeZoneIds);
     }
 
     private static bool IsValidBlightedPlant(Blight? blight, Plant? plant) {

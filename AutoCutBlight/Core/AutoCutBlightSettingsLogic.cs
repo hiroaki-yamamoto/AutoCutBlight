@@ -1,5 +1,3 @@
-using System;
-
 namespace AutoCutBlight.Core {
   /// <summary>
   /// Provides pure validation and conversion helpers for mod settings.

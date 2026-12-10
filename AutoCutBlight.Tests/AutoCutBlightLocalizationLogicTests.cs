@@ -1,8 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
 using AutoCutBlight.Core;
 using Xunit;
 
@@ -198,7 +193,7 @@ namespace AutoCutBlight.Tests {
       catalog.SetLanguagesRootDir(languagesDir);
 
       string missingLangMsg = catalog.Translate(
-        "AutoCutBlight.AutoCutMessage",
+        AutoCutBlightLocalizationKeys.AutoCutMessage,
         "German",
         null,
         3
@@ -206,12 +201,44 @@ namespace AutoCutBlight.Tests {
       Assert.Equal("Auto-cut 3.", missingLangMsg);
 
       string partialLangFallback = catalog.Translate(
-        "AutoCutBlight.AutoCutMessage",
+        AutoCutBlightLocalizationKeys.AutoCutMessage,
         "Japanese",
         null,
         5
       );
       Assert.Equal("Auto-cut 5.", partialLangFallback);
+    }
+
+    [Fact]
+    public void Catalog_SetLanguagesRootDir_InvalidatesCacheOnChange() {
+      CreateKeyedFile(
+        "English",
+        "<LanguageData><Key>First</Key></LanguageData>"
+      );
+
+      string altLanguagesDir = Path.Combine(tempRoot, "LanguagesAlt");
+      string altEnglishDir = Path.Combine(
+        altLanguagesDir,
+        "English",
+        AutoCutBlightLocalizationLogic.KeyedFolderName
+      );
+      Directory.CreateDirectory(altEnglishDir);
+      File.WriteAllText(
+        Path.Combine(
+          altEnglishDir,
+          AutoCutBlightLocalizationLogic.DefaultKeyedFileName
+        ),
+        "<LanguageData><Key>Second</Key></LanguageData>"
+      );
+
+      KeyedTranslationCatalog catalog = new();
+      catalog.SetLanguagesRootDir(languagesDir);
+      Assert.Equal("First", catalog.Translate("Key", "English"));
+
+      catalog.SetLanguagesRootDir(altLanguagesDir);
+      Assert.Equal("Second", catalog.Translate("Key", "English"));
+
+      Assert.Equal(string.Empty, catalog.Translate(string.Empty, "English"));
     }
 
     [Fact]
@@ -250,6 +277,34 @@ namespace AutoCutBlight.Tests {
     }
 
     [Fact]
+    public async Task Catalog_ConcurrentRootDirSwitch_RemainsThreadSafe() {
+      CreateKeyedFile(
+        "English",
+        "<LanguageData><Key>Value</Key></LanguageData>"
+      );
+
+      KeyedTranslationCatalog catalog = new();
+      catalog.SetLanguagesRootDir(languagesDir);
+
+      Task[] readers = Enumerable.Range(0, 6).Select(_ =>
+        Task.Run(() => {
+          for (int i = 0; i < 200; i++) {
+            string result = catalog.Translate("Key", "English");
+            Assert.True(result == "Value" || result == "Key");
+          }
+        })
+      ).ToArray();
+
+      Task writer = Task.Run(() => {
+        for (int i = 0; i < 50; i++) {
+          catalog.SetLanguagesRootDir(i % 2 == 0 ? null : languagesDir);
+        }
+      });
+
+      await Task.WhenAll(readers.Append(writer));
+    }
+
+    [Fact]
     public void RepositoryLanguageFiles_AllParseWithConsistentKeys() {
       string? repoLanguagesDir =
         AutoCutBlightLocalizationLogic.ResolveLanguagesRootDir(
@@ -258,12 +313,12 @@ namespace AutoCutBlight.Tests {
         );
       Assert.NotNull(repoLanguagesDir);
 
-      string[] supportedLanguages = new[] {
+      string[] supportedLanguages = [
         "English",
         "Japanese",
         "ChineseTraditional",
         "Korean"
-      };
+      ];
 
       string? englishPath =
         AutoCutBlightLocalizationLogic.ResolveLanguageFilePath(

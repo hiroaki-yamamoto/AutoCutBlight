@@ -19,9 +19,11 @@ namespace AutoCutBlight {
     /// <see cref="AutoCutBlightSettingsLogic.MaxCutDelayTicks"/>].
     /// </summary>
     public int CutDelayTicks {
-      get => cutDelayTicks;
-      set => cutDelayTicks =
-        AutoCutBlightSettingsLogic.ClampCutDelayTicks(value);
+      get => Volatile.Read(ref cutDelayTicks);
+      set => Volatile.Write(
+        ref cutDelayTicks,
+        AutoCutBlightSettingsLogic.ClampCutDelayTicks(value)
+      );
     }
 
     /// <summary>
@@ -29,34 +31,37 @@ namespace AutoCutBlight {
     /// blighted plants are automatically designated for cutting.
     /// </summary>
     public bool NotifyOnAutoCut {
-      get => notifyOnAutoCut;
-      set => notifyOnAutoCut = value;
+      get => Volatile.Read(ref notifyOnAutoCut);
+      set => Volatile.Write(ref notifyOnAutoCut, value);
     }
 
     /// <summary>
     /// Clamps stored settings values to their valid bounds.
     /// </summary>
     public void Clamp() {
-      cutDelayTicks =
-        AutoCutBlightSettingsLogic.ClampCutDelayTicks(cutDelayTicks);
+      CutDelayTicks = CutDelayTicks;
     }
 
     /// <inheritdoc/>
     public override void ExposeData() {
       base.ExposeData();
+
+      int delay = CutDelayTicks;
+      bool notify = NotifyOnAutoCut;
+
       Scribe_Values.Look(
-        ref cutDelayTicks,
+        ref delay,
         "cutDelayTicks",
         AutoCutBlightSettingsLogic.DefaultCutDelayTicks
       );
       Scribe_Values.Look(
-        ref notifyOnAutoCut,
+        ref notify,
         "notifyOnAutoCut",
         AutoCutBlightSettingsLogic.DefaultNotifyOnAutoCut
       );
-      if (Scribe.mode == LoadSaveMode.PostLoadInit) {
-        Clamp();
-      }
+
+      CutDelayTicks = delay;
+      NotifyOnAutoCut = notify;
     }
   }
 }

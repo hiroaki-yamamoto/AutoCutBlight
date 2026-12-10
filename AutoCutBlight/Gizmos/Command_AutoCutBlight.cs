@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Reflection;
 using AutoCutBlight.Core;
 using RimWorld;
 using UnityEngine;
@@ -17,11 +14,19 @@ namespace AutoCutBlight {
     /// </summary>
     public const int ToggleGroupKey = 0x41434254;
 
+    private const string CutAllBlightTexPath = "UI/Commands/CutAllBlight";
+    private const string CutPlantsTexPath = "UI/Designators/CutPlants";
+
+    private const int TargetStateUnset = -1;
+    private const int TargetStateFalse = 0;
+    private const int TargetStateTrue = 1;
+
+    private static readonly Lock IconLock = new();
     private static Texture2D? cachedIcon;
     private static bool iconResolved;
 
     private readonly Action<bool> setState;
-    private bool? resolvedTargetState;
+    private int resolvedTargetState = TargetStateUnset;
 
     /// <summary>
     /// Creates a new toggle gizmo bound to a specific zone or facility.
@@ -39,39 +44,49 @@ namespace AutoCutBlight {
 
       this.setState = setState;
       defaultLabel = AutoCutBlightLocalization.Translate(
-        "AutoCutBlight.GizmoLabel"
+        AutoCutBlightLocalizationKeys.GizmoLabel
       );
       defaultDesc = AutoCutBlightLocalization.Translate(
-        "AutoCutBlight.GizmoDesc"
+        AutoCutBlightLocalizationKeys.GizmoDesc
       );
       icon = GetCutAllBlightIcon();
       activateIfAmbiguous = true;
       groupKey = ToggleGroupKey;
       isActive = getState;
-      toggleAction = () => setState(resolvedTargetState ?? !getState());
+      toggleAction = () => {
+        int rawTarget = Volatile.Read(ref resolvedTargetState);
+        bool target = rawTarget == TargetStateUnset
+          ? !getState()
+          : rawTarget == TargetStateTrue;
+        setState(target);
+      };
     }
 
     /// <inheritdoc/>
     public override void ProcessInput(Event ev) {
-      resolvedTargetState = AutoCutBlightToggleLogic.ResolveGroupTargetState(
+      bool target = AutoCutBlightToggleLogic.ResolveGroupTargetState(
         EnumerateSelectedStates()
+      );
+      Volatile.Write(
+        ref resolvedTargetState,
+        target ? TargetStateTrue : TargetStateFalse
       );
       base.ProcessInput(ev);
     }
 
     /// <inheritdoc/>
     public override bool InheritInteractionsFrom(Gizmo other) {
-      if (
-        other is Command_AutoCutBlight otherCmd
-        && otherCmd.resolvedTargetState.HasValue
-      ) {
-        bool targetState = otherCmd.resolvedTargetState.Value;
-        bool changed = isActive() != targetState;
-        resolvedTargetState = targetState;
-        if (changed) {
-          setState(targetState);
+      if (other is Command_AutoCutBlight otherCmd) {
+        int rawTarget = Volatile.Read(ref otherCmd.resolvedTargetState);
+        if (rawTarget != TargetStateUnset) {
+          bool targetState = rawTarget == TargetStateTrue;
+          bool changed = isActive() != targetState;
+          Volatile.Write(ref resolvedTargetState, rawTarget);
+          if (changed) {
+            setState(targetState);
+          }
+          return changed;
         }
-        return changed;
       }
       return base.InheritInteractionsFrom(other);
     }
@@ -106,20 +121,30 @@ namespace AutoCutBlight {
     }
 
     private static Texture2D? GetCutAllBlightIcon() {
-      if (iconResolved) {
-        return cachedIcon;
+      if (Volatile.Read(ref iconResolved)) {
+        return Volatile.Read(ref cachedIcon);
       }
-      iconResolved = true;
 
-      // Plant.CutAllBlightTex is private in RimWorld 1.7, so read it once
-      // via reflection on the Unity main thread with a safe fallback.
-      FieldInfo? field = typeof(Plant).GetField(
-        "CutAllBlightTex",
-        BindingFlags.NonPublic | BindingFlags.Static
-      );
-      cachedIcon = field?.GetValue(null) as Texture2D;
-      cachedIcon ??= BaseContent.BadTex;
-      return cachedIcon;
+      lock (IconLock) {
+        if (iconResolved) {
+          return cachedIcon;
+        }
+
+        Texture2D? resolved =
+          ContentFinder<Texture2D>.Get(
+            CutAllBlightTexPath,
+            reportFailure: false
+          )
+          ?? ContentFinder<Texture2D>.Get(
+            CutPlantsTexPath,
+            reportFailure: false
+          )
+          ?? BaseContent.BadTex;
+
+        Volatile.Write(ref cachedIcon, resolved);
+        Volatile.Write(ref iconResolved, true);
+        return resolved;
+      }
     }
   }
 }

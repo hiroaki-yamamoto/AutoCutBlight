@@ -1,8 +1,6 @@
-using System;
-using System.Collections.Generic;
+using System.Buffers;
+using System.Collections.Frozen;
 using System.Globalization;
-using System.IO;
-using System.Threading;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -33,9 +31,10 @@ namespace AutoCutBlight.Core {
     public const string DefaultKeyedFileName = "AutoCutBlight.xml";
 
     private static readonly IReadOnlyDictionary<string, string>
-      EmptyTranslations = new Dictionary<string, string>(
-        StringComparer.Ordinal
-      );
+      EmptyTranslations = FrozenDictionary<string, string>.Empty;
+
+    private static readonly SearchValues<char> InvalidPathSegmentChars =
+      SearchValues.Create(['/', '\\', ':']);
 
     /// <summary>
     /// Resolves the <c>Languages</c> directory path from an explicit mod root
@@ -143,7 +142,7 @@ namespace AutoCutBlight.Core {
 
     /// <summary>
     /// Parses keyed translation entries from a RimWorld <c>LanguageData</c>
-    /// XML document.
+    /// XML document into an immutable read-only dictionary.
     /// </summary>
     /// <param name="xmlContent">Raw XML document string.</param>
     /// <returns>Dictionary mapping translation keys to templates.</returns>
@@ -171,7 +170,9 @@ namespace AutoCutBlight.Core {
       foreach (XElement child in root.Elements()) {
         entries[child.Name.LocalName] = child.Value;
       }
-      return entries;
+      return entries.Count == 0
+        ? EmptyTranslations
+        : entries.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -226,6 +227,7 @@ namespace AutoCutBlight.Core {
 
       if (
         defaultTranslations != null
+        && !ReferenceEquals(defaultTranslations, activeTranslations)
         && defaultTranslations.TryGetValue(key, out string? defaultValue)
         && !string.IsNullOrEmpty(defaultValue)
       ) {
@@ -276,118 +278,12 @@ namespace AutoCutBlight.Core {
         return false;
       }
 
-      string trimmed = segment.Trim();
-      if (trimmed == "." || trimmed == "..") {
+      ReadOnlySpan<char> trimmed = segment.AsSpan().Trim();
+      if (trimmed.SequenceEqual(".") || trimmed.SequenceEqual("..")) {
         return false;
       }
 
-      return segment.IndexOfAny(new[] { '/', '\\', ':' }) < 0;
-    }
-  }
-
-  /// <summary>
-  /// Thread-safe keyed translation catalog that loads and caches language
-  /// files on demand, defaulting to English when no matching language file
-  /// exists.
-  /// </summary>
-  public sealed class KeyedTranslationCatalog {
-    private readonly Lock syncLock = new();
-    private readonly Dictionary<string, IReadOnlyDictionary<string, string>>
-      fileCache = new(StringComparer.OrdinalIgnoreCase);
-
-    private string? languagesRootDir;
-
-    /// <summary>
-    /// Configures the <c>Languages</c> root directory and clears cached files
-    /// if the path changed.
-    /// </summary>
-    /// <param name="languagesRootDir">
-    /// Path to the <c>Languages</c> directory.
-    /// </param>
-    public void SetLanguagesRootDir(string? languagesRootDir) {
-      lock (syncLock) {
-        if (
-          string.Equals(
-            this.languagesRootDir,
-            languagesRootDir,
-            StringComparison.OrdinalIgnoreCase
-          )
-        ) {
-          return;
-        }
-        this.languagesRootDir = languagesRootDir;
-        fileCache.Clear();
-      }
-    }
-
-    /// <summary>
-    /// Resolves and formats a translation key for the given active language,
-    /// falling back to the English language file when missing.
-    /// </summary>
-    /// <param name="key">Translation key.</param>
-    /// <param name="activeLanguageFolderName">
-    /// Active in-game language folder name.
-    /// </param>
-    /// <param name="legacyLanguageFolderName">
-    /// Optional legacy language folder name.
-    /// </param>
-    /// <param name="args">Optional format arguments.</param>
-    /// <returns>Resolved and formatted translation string.</returns>
-    public string Translate(
-      string key,
-      string? activeLanguageFolderName,
-      string? legacyLanguageFolderName = null,
-      params object?[]? args
-    ) {
-      if (string.IsNullOrEmpty(key)) {
-        return string.Empty;
-      }
-
-      IReadOnlyDictionary<string, string>? activeEntries = null;
-      IReadOnlyDictionary<string, string>? defaultEntries = null;
-
-      lock (syncLock) {
-        if (!string.IsNullOrWhiteSpace(languagesRootDir)) {
-          string? selectedFile =
-            AutoCutBlightLocalizationLogic.ResolveLanguageFilePath(
-              languagesRootDir,
-              activeLanguageFolderName,
-              legacyLanguageFolderName
-            );
-          if (selectedFile != null) {
-            activeEntries = GetOrLoadLocked(selectedFile);
-          }
-
-          string? englishFile =
-            AutoCutBlightLocalizationLogic.ResolveLanguageFilePath(
-              languagesRootDir,
-              AutoCutBlightLocalizationLogic.DefaultLanguageFolderName
-            );
-          if (englishFile != null) {
-            defaultEntries = GetOrLoadLocked(englishFile);
-          }
-        }
-      }
-
-      string template = AutoCutBlightLocalizationLogic.ResolveTemplate(
-        key,
-        activeEntries,
-        defaultEntries
-      );
-      return AutoCutBlightLocalizationLogic.FormatText(template, args);
-    }
-
-    private IReadOnlyDictionary<string, string> GetOrLoadLocked(
-      string filePath
-    ) {
-      if (fileCache.TryGetValue(filePath, out var cached)) {
-        return cached;
-      }
-
-      IReadOnlyDictionary<string, string> loaded =
-        AutoCutBlightLocalizationLogic.TryLoadKeyedFile(filePath);
-      fileCache[filePath] = loaded;
-      return loaded;
+      return segment.AsSpan().IndexOfAny(InvalidPathSegmentChars) < 0;
     }
   }
 }

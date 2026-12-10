@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-
 namespace AutoCutBlight.Core {
   /// <summary>
   /// Resolves uniform target toggle states for multi-selected facilities.

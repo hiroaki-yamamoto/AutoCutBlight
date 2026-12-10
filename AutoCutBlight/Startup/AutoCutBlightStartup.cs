@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using HarmonyLib;
 using RimWorld;
 using Verse;
@@ -46,10 +45,13 @@ namespace AutoCutBlight {
 
     private static bool HasAutoCutComp(List<CompProperties> comps) {
       for (int i = 0; i < comps.Count; i++) {
-        CompProperties comp = comps[i];
+        CompProperties? comp = comps[i];
         if (
-          comp is CompProperties_AutoCutBlight
-          || comp.compClass == typeof(CompAutoCutBlight)
+          comp != null
+          && (
+            comp is CompProperties_AutoCutBlight
+            || comp.compClass == typeof(CompAutoCutBlight)
+          )
         ) {
           return true;
         }
