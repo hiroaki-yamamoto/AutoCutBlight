@@ -28,7 +28,6 @@ AutoCutBlight/
   1.7/
     Assemblies/
       AutoCutBlight.dll
-    Defs/ (optional if XML patches are not used)
   Languages/
     English/
       Keyed/
@@ -42,7 +41,14 @@ AutoCutBlight/
     Korean/
       Keyed/
         AutoCutBlight.xml
+  AutoCutBlight/ (C# mod source project)
+  AutoCutBlight.Tests/ (xUnit test project)
+  AutoCutBlight.slnx
 ```
+
+`LoadFolders.xml` registers `/` before `1.7` under `<v1.7>` so RimWorld loads
+the root `Languages/` directory alongside the `1.7` assembly folder. XML
+patches under `1.7/Defs/` are not used.
 
 ---
 
@@ -57,7 +63,8 @@ AutoCutBlight/
   4.3.
 - Automatic `CutPlant` designation after configured tick delay, optional
   notification message on designation, and pawn replanting: Section 5.
-- Save/load persistence of per-zone and per-facility toggle state: Section 6.
+- Save/load persistence of per-zone/per-facility toggle state and pending
+  blight occurrence ticks: Section 6.
 - Language definition files for English, Japanese, Taiwanese (Traditional
   Chinese), and Korean: Section 7.
 
@@ -69,130 +76,164 @@ AutoCutBlight/
 Implement `AutoCutBlightMod : Verse.Mod` and
 `AutoCutBlightSettings : Verse.ModSettings`:
 
-- `SettingsCategory()` returns the localized mod name
-  (`"AutoCutBlight.SettingsTitle".Translate()`).
-- `AutoCutBlightSettings` stores:
+- `AutoCutBlightMod.Settings` provides thread-safe lazy fallback
+  initialization via `Volatile.Read` and `Interlocked.CompareExchange`, and is
+  assigned in the `AutoCutBlightMod(ModContentPack)` constructor after
+  initializing localization and clamping loaded settings.
+- `SettingsCategory()` returns the localized mod name via
+  `AutoCutBlightLocalization.Translate(
+  AutoCutBlightLocalizationKeys.SettingsTitle)`.
+- `AutoCutBlightSettings` stores thread-safe fields accessed with
+  `Volatile.Read` / `Volatile.Write`:
   - `CutDelayTicks` (`int`): delay from blight occurrence until `CutPlant`
     designation.
     - Minimum: `10`
     - Maximum: `180000` (`72` in-game hours / `3` in-game days)
     - Default: `10`
+    - Setter always clamps via
+      `AutoCutBlightSettingsLogic.ClampCutDelayTicks(value)`.
   - `NotifyOnAutoCut` (`bool`): whether to show an in-game notification
     message when blighted plants are automatically marked for cutting.
     - Default: `true` (`ON`)
-- Helper clamping logic:
+- Helper clamping and conversion logic (`AutoCutBlightSettingsLogic`):
   - `ClampCutDelayTicks(int value)` returns `Math.Clamp(value, 10, 180000)`.
-  - Clamping is applied on load (`ExposeData`), on UI edits, and before saving
-    (`WriteSettings`).
+  - `TicksToHours(int ticks, int ticksPerHour)` returns `(float)ticks /
+    ticksPerHour` (or `0f` if `ticksPerHour <= 0`).
+  - Clamping is applied on constructor load (`loaded.Clamp()`), on
+    `ExposeData()` assignment, on UI edits, and before saving
+    (`WriteSettings()`).
 
 ## 3.2 Settings UI Layout (`DoSettingsWindowContents`)
-Render the settings screen using `Verse.Listing_Standard`:
+Render the settings screen under `uiLock` using `Verse.Listing_Standard` and
+`AutoCutBlightLocalization.Translate(...)`:
 
 1. **Ticks-per-hour informational text**:
    - Display the number of ticks per in-game hour as plain text using
      `RimWorld.GenDate.TicksPerHour` (`2500`).
-   - Example text: `"1 in-game hour = 2,500 ticks."` (localized via keyed
-     string with `{0}` formatted from `GenDate.TicksPerHour`).
-   - Optionally display the current setting's equivalent in-game hours next
-     to or below the input for user clarity (e.g., `cutDelayTicks / 2500f`).
+   - English text: `"Note: 1 in-game hour = 2500 ticks."` (localized via
+     `AutoCutBlight.TicksPerHourInfo` with `{0}` set to
+     `GenDate.TicksPerHour`).
+   - Follow with `listing.Gap(6f)`.
 2. **Numeric delay input (ticks)**:
-   - Use a numeric text input (`Listing_Standard.TextFieldNumeric<int>` or
-     `Widgets.TextFieldNumeric<int>`) rather than a slider.
-   - Maintain a persistent `string cutDelayBuffer` field initialized from
-     `settings.CutDelayTicks.ToString()` so partial typing does not reset on
-     every IMGUI repaint.
+   - Label (`AutoCutBlight.CutDelayLabel`) with tooltip
+     (`AutoCutBlight.CutDelayTooltip`).
+   - Use a numeric text input (`Listing_Standard.TextFieldNumeric<int>`) rather
+     than a slider.
+   - Maintain a persistent `string? cutDelayBuffer` field on
+     `AutoCutBlightMod`, initialized in the constructor, lazily initialized via
+     `??=` in `DoSettingsWindowContents`, and refreshed in `WriteSettings()`,
+     so partial typing does not reset on IMGUI repaints.
    - Pass `min: 10` and `max: 180000` to `TextFieldNumeric`.
-   - Display the valid range (`10 - 180,000 ticks`) and default (`10`) in the
-     label or tooltip.
+   - Below the input, render `listing.SubLabel($"{rangeNote} ({hours:0.##} h)",
+     1f)` combining `AutoCutBlight.CutDelayRangeNote` and the current
+     setting's equivalent in-game hours from
+     `AutoCutBlightSettingsLogic.TicksToHours(current.CutDelayTicks,
+     GenDate.TicksPerHour)`.
+   - Follow with `listing.Gap(12f)`.
 3. **Auto-cut notification checkbox**:
    - Render using `Listing_Standard.CheckboxLabeled(...)`:
-     - Label: `"AutoCutBlight.NotifyOnAutoCutLabel".Translate()`
-     - Tooltip: `"AutoCutBlight.NotifyOnAutoCutTooltip".Translate()`
+     - Label: `AutoCutBlight.NotifyOnAutoCutLabel`
+     - Tooltip: `AutoCutBlight.NotifyOnAutoCutTooltip`
    - Binds to `settings.NotifyOnAutoCut` (defaults to `true` / `ON`).
 
 ## 3.3 Settings Persistence
 In `AutoCutBlightSettings.ExposeData()`:
 
 - Call `base.ExposeData()`.
-- Call `Scribe_Values.Look(ref cutDelayTicks, "cutDelayTicks", 10)`.
-- Call `Scribe_Values.Look(ref notifyOnAutoCut, "notifyOnAutoCut", true)`.
-- On `Scribe.mode == LoadSaveMode.PostLoadInit`, clamp `cutDelayTicks` to
-  `[10, 180000]` and refresh the UI edit buffer.
+- Copy `CutDelayTicks` and `NotifyOnAutoCut` into local variables `delay` and
+  `notify`.
+- Call `Scribe_Values.Look(ref delay, "cutDelayTicks", 10)`.
+- Call `Scribe_Values.Look(ref notify, "notifyOnAutoCut", true)`.
+- Assign `CutDelayTicks = delay` (which automatically clamps to `[10, 180000]`)
+  and `NotifyOnAutoCut = notify`.
+- `AutoCutBlightMod` updates `cutDelayBuffer` in its constructor after
+  `GetSettings<AutoCutBlightSettings>()` and in `WriteSettings()`, rather than
+  inside `ExposeData()`.
 
 ---
 
 # 4. Command Palette (Gizmo) Specification
 
 ## 4.1 Toggle Button Definition
-Provide a `Verse.Command_Toggle` gizmo for every supported growing zone and
-plant-growing building:
+Provide `Command_AutoCutBlight : Verse.Command_Toggle` for every supported
+growing zone and plant-growing building:
 
-- `defaultLabel`: localized short label (e.g., `"Auto-cut blight"`).
-- `defaultDesc`: localized tooltip explaining that blighted plants in this
-  zone or facility are automatically marked for cutting after the configured
-  delay.
-- `icon`: `RimWorld.Plant.CutAllBlightTex` (built-in RimWorld blight-cutting
-  icon texture; avoids external texture failure and ensures visual
-  consistency).
+- `defaultLabel`:
+  `AutoCutBlightLocalization.Translate("AutoCutBlight.GizmoLabel")` (e.g.,
+  `"Auto-cut blight"`).
+- `defaultDesc`:
+  `AutoCutBlightLocalization.Translate("AutoCutBlight.GizmoDesc")` explaining
+  that blighted plants in this zone or facility are automatically marked for
+  cutting after the configured delay.
+- `icon`: resolved lazily once and cached thread-safely under `IconLock`:
+  1. `ContentFinder<Texture2D>.Get("UI/Commands/CutAllBlight",
+     reportFailure: false)`
+  2. Fallback to `ContentFinder<Texture2D>.Get("UI/Designators/CutPlants",
+     reportFailure: false)`
+  3. Final fallback to `BaseContent.BadTex`
 - `isActive`: returns the current boolean state for that zone/facility
   (defaults to `true` / `ON`).
-- `toggleAction`: updates the state for that zone/facility and triggers
-  immediate evaluation if toggled `ON` (see Section 5.5).
-- `activateIfAmbiguous`: `true` (when selected facilities have mixed ON/OFF
-  states, clicking sets them consistently rather than failing silently).
+- `toggleAction`: applies `resolvedTargetState` if set during group input
+  processing (otherwise `!getState()`), calling `setState(target)` which
+  triggers immediate evaluation if toggled `ON` (see Section 5.5).
+- `activateIfAmbiguous`: `true`.
+- `groupKey`: `Command_AutoCutBlight.ToggleGroupKey` (`0x41434254`, ASCII
+  `"ACBT"`).
 
 ## 4.2 Supported Zones and Facilities
 The gizmo must appear on all of the following:
 
 1. **Growing zones**:
-   - `RimWorld.Zone_Growing` (via Harmony postfix on
-     `Zone_Growing.GetGizmos()`).
+   - `RimWorld.Zone_Growing` via a Harmony postfix on
+     `Zone_Growing.GetGizmos()`, yielding `Command_AutoCutBlight` when
+     `MapComponent_AutoCutBlight.GetForMap(__instance.Map)` is non-null.
 2. **Hydroponics basins**:
    - Vanilla `HydroponicsBasin` (`Building_PlantGrower`).
 3. **Bonsai pots and plant pots**:
    - Vanilla `PlantPot`, `PlantPot_Bonsai`, and any other pot buildings using
      `Building_PlantGrower`.
 4. **Mod-added plant-growing facilities**:
-   - Any `ThingDef` whose `thingClass` is assignable to
-     `RimWorld.Building_PlantGrower` or implements
-     `RimWorld.IPlantToGrowSettable` (provided `thingClass` derives from
-     `Verse.ThingWithComps`, which `Verse.Building` does).
+   - Any `ThingDef` whose `thingClass` is assignable to `Verse.Building` and
+     implements `RimWorld.IPlantToGrowSettable` (which includes
+     `Building_PlantGrower` subclasses and custom `IPlantToGrowSettable`
+     buildings).
    - Integration mechanism:
      - At startup (`[StaticConstructorOnStartup]`), iterate
        `DefDatabase<ThingDef>.AllDefsListForReading` and inject
-       `CompProperties_AutoCutBlight` into `def.comps` for every `ThingDef`
-       matching `typeof(Building).IsAssignableFrom(def.thingClass)` and
-       `typeof(IPlantToGrowSettable).IsAssignableFrom(def.thingClass)` (which
-       includes all `Building_PlantGrower` subclasses and any custom
-       `IPlantToGrowSettable` buildings).
-     - `CompAutoCutBlight.CompGetGizmosExtra()` yields the `Command_Toggle`
-       gizmo for that building.
-     - Note: Check `def.comps` for duplicates before adding.
+       `CompProperties_AutoCutBlight` into `def.comps` for every matching
+       `ThingDef`.
+     - Check `def.comps` for duplicates matching either
+       `comp is CompProperties_AutoCutBlight` or
+       `comp.compClass == typeof(CompAutoCutBlight)` before adding.
+     - `CompAutoCutBlight.CompGetGizmosExtra()` yields base gizmos first and
+       then yields `Command_AutoCutBlight` if `parent is IPlantToGrowSettable`.
 
 ## 4.3 Multi-Selection Behavior
 When the player selects multiple facilities (e.g., multiple hydroponics
 basins, multiple plant pots, multiple growing zones, or a mix of growing
 zones and plant-growing buildings):
 
-- Assign a single constant `groupKey` integer (e.g., a deterministic hash
-  such as `"AutoCutBlight.Toggle".GetHashCode()`) to every `Command_Toggle`
-  instance created by this mod.
+- Assign the fixed constant `ToggleGroupKey = 0x41434254` to every
+  `Command_AutoCutBlight` instance so `groupKey` is deterministic across
+  processes and mixed zone/building selections.
 - Because `Zone_Growing.IsMultiselectable` is `true` and `Building` instances
   are multiselectable, RimWorld's gizmo grid groups commands sharing the same
-  `groupKey` and applies the toggle interaction across all selected gizmos
-  in the group.
-- Ensure mixed-selection behavior is deterministic:
-  - When multiple facilities with mixed states (`ON` and `OFF`) are selected,
-    `Command_Toggle` checks `activateIfAmbiguous` and `InheritInteractionsFrom`
-    so all selected facilities transition cleanly to the target state.
-  - Verify via Harmony/custom `Command_AutoCutBlight : Command_Toggle` if
-    needed so that toggling mixed states sets all selected facilities to
-    `!firstOrMajority` or `true` uniformly without per-facility inversion.
-    Specifically, override or configure `ProcessInput` /
-    `InheritInteractionsFrom` so that clicking the grouped gizmo sets all
-    grouped facilities to the exact same resolved target state (`ON` if any
-    is `OFF` when `activateIfAmbiguous` is `true`, or `OFF` if all are `ON`),
-    rather than flipping each individual facility relative to itself.
+  `groupKey`.
+- Deterministic mixed-selection handling in `Command_AutoCutBlight` and
+  `AutoCutBlightToggleLogic.ResolveGroupTargetState`:
+  - `ProcessInput(Event ev)` enumerates the enabled state of every selected
+    `Zone_Growing` and every selected `ThingWithComps` carrying
+    `CompAutoCutBlight` from `Find.Selector?.SelectedObjects` (falling back to
+    `isActive()` if none are found).
+  - `AutoCutBlightToggleLogic.ResolveGroupTargetState` resolves the uniform
+    target state: returns `false` (`OFF`) **only** when at least one facility
+    is selected and all are currently `true` (`ON`); returns `true` (`ON`) when
+    all are `OFF`, mixed `ON`/`OFF`, or empty.
+  - `ProcessInput` stores the resolved state in `resolvedTargetState` before
+    calling `base.ProcessInput(ev)`.
+  - `InheritInteractionsFrom(Gizmo other)` copies `resolvedTargetState` from
+    the clicked `Command_AutoCutBlight` and calls `setState(targetState)`
+    only when `isActive() != targetState`, returning whether the state changed.
 
 ---
 
@@ -202,88 +243,110 @@ zones and plant-growing buildings):
 Track blight occurrences per `Map` in `MapComponent_AutoCutBlight`:
 
 - Hook `RimWorld.Blight.SpawnSetup(Map map, bool respawningAfterLoad)` with a
-  Harmony postfix:
-  - When `!respawningAfterLoad`: record `(blight, GenTicks.TicksGame)` in
-    `MapComponent_AutoCutBlight`.
-  - When `respawningAfterLoad`: if `blight` is not already in the map's
-    persisted tracking table (for example, when adding the mod to an existing
-    save), record `(blight, GenTicks.TicksGame)` as its baseline tick.
-- Hook `RimWorld.Blight.DeSpawn(DestroyMode mode)` (or prune dead/despawned
-  entries during evaluation) to remove entries once a blight is destroyed or
-  cut.
+  Harmony postfix calling `MapComponent_AutoCutBlight.NotifyBlightSpawned`:
+  - When `!respawningAfterLoad`: remove any stale entry from `deferredBlights`
+    and record `(blight, GenTicks.TicksGame)` in `pendingBlights` with
+    `overwriteExisting: true`.
+  - When `respawningAfterLoad`: if `blight` is not already in
+    `deferredBlights`, record `(blight, GenTicks.TicksGame)` in
+    `pendingBlights` with `overwriteExisting: false` (preserving persisted
+    occurrence ticks while establishing a baseline for pre-mod saves).
+- Hook `Verse.Thing.DeSpawn(DestroyMode mode)` with a Harmony **prefix**
+  (because `Blight` inherits `Thing.DeSpawn` without overriding it, and
+  `blight.Map` must be read before despawn):
+  - When `__instance is Blight blight`, call `GetForMap(blight.Map)` and
+    `NotifyBlightDespawned(blight)` on `MapComponent_AutoCutBlight` to remove
+    `blight` from both `pendingBlights` and `deferredBlights`.
 
 ## 5.2 Delay Evaluation and Performance
 - Do **not** scan every cell or every plant on the map each tick.
-- Maintain a per-map collection of active, un-designated blights
-  (`Dictionary<Blight, int>` mapping `Blight` to `spawnTick`).
+- Maintain two thread-safe `BlightDelayTracker<Blight>` instances per map:
+  - `pendingBlights`: newly spawned or loaded blights awaiting their delay or
+    first due check.
+  - `deferredBlights`: blights that reached `delayTicks` while ineligible
+    (e.g., wild plants or facilities/zones toggled `OFF`).
+- `BlightDelayTracker<TKey>` maintains `Dictionary<TKey, int> spawnTicks`,
+  `SortedDictionary<int, HashSet<TKey>> tickBuckets`, and `minSpawnTick` under
+  a `Lock`:
+  - `HasDue(currentTick, delayTicks)` runs in `O(1)` time by comparing
+    `(long)currentTick - minSpawnTick >= delayTicks`.
+  - `CollectDue(currentTick, delayTicks, dueResults)` returns in `O(1)` when
+    nothing is due and visits only due buckets in `O(K)` time for `K` due
+    entries.
 - On `MapComponentTick()`:
-  - If the active blight collection is empty, return immediately (`O(1)`).
-  - Read `delayTicks = AutoCutBlightMod.Settings.CutDelayTicks` and
-    `currentTick = GenTicks.TicksGame`.
-  - Iterate over tracked entries (using a reusable scratch list to avoid
-    per-tick allocations and safe removal during iteration):
-    - If `blight == null || blight.Destroyed || !blight.Spawned`: remove from
-      tracking.
-    - Let `plant = blight.Plant`. If `plant == null || plant.Destroyed ||
-      !plant.Spawned || !plant.Blighted`: remove from tracking.
-    - If `currentTick - spawnTick < delayTicks`: keep in tracking and
-      continue waiting.
-    - Otherwise (`elapsed >= delayTicks`), evaluate eligibility (Section
-      5.3).
+  - Read `currentTick = GenTicks.TicksGame` and
+    `delayTicks = AutoCutBlightMod.Settings.CutDelayTicks`.
+  - Compute `includeDeferred = (currentTick % GenTicks.TickRareInterval) == 0
+    && deferredBlights.Count > 0` (`TickRareInterval` = `250` ticks).
+  - If `!pendingBlights.HasDue(currentTick, delayTicks) && !includeDeferred`,
+    return immediately (`O(1)`).
+  - Otherwise call `EvaluateDueBlights(delayTicks, includeDeferred)`:
+    - Acquire `evalLock`, evaluate due `deferredBlights` (if `includeDeferred`
+      and `deferredBlights.HasDue`, with `deferWhenIneligible: false`), then
+      evaluate due `pendingBlights` (if `pendingBlights.HasDue`, with
+      `deferWhenIneligible: true`).
+    - Use reusable scratch lists (`scratchDueBlights`, `scratchMarkedPlants`,
+      `scratchKeys`) to avoid per-tick allocations.
+    - For each due `blight`, validate `blight` and `plant = blight.Plant` via
+      `IsValidBlightedPlant` (`!Destroyed`, `Spawned`, `plant.Blighted`); if
+      invalid, remove from the current tracker.
+    - If `!IsPlantEligible(plant)`: when `deferWhenIneligible` is `true`, move
+      `(blight, spawnTick)` from `pendingBlights` to `deferredBlights`
+      (`overwriteExisting: false`); otherwise leave it in `deferredBlights`.
 
 ## 5.3 Facility/Zone Eligibility Check
 Given a blighted `plant` at `IntVec3 cell = plant.Position` on `Map map`:
 
 1. Check if `cell` belongs to a `Zone_Growing`:
-   - `Zone zone = map.zoneManager.ZoneAt(cell);`
-   - If `zone is Zone_Growing growingZone`, check
-     `mapComp.IsAutoCutEnabled(growingZone)`. If `true`, the plant is
-     eligible.
+   - `Zone? zone = map.zoneManager?.ZoneAt(cell);`
+   - If `zone is Zone_Growing growingZone` and `IsAutoCutEnabled(growingZone)`
+     is `true`, return `true`.
 2. Check if `cell` contains an eligible plant-growing building:
-   - Inspect `map.thingGrid.ThingsListAtFast(cell)`:
-     - Find any `Building` that implements `IPlantToGrowSettable` (or has
-       `CompAutoCutBlight`).
-     - If found and `comp.AutoCutEnabled` is `true`, the plant is eligible.
+   - Inspect `map.thingGrid?.ThingsListAtFast(cell)`:
+     - Find any `Thing` satisfying both `things[i] is Building building` and
+       `building is IPlantToGrowSettable`.
+     - Check `building.GetComp<CompAutoCutBlight>()`; if non-null and
+       `comp.AutoCutEnabled` is `true`, return `true`.
 3. Priority / overlap rule:
    - A `Zone_Growing` and a `Building_PlantGrower` normally do not overlap on
-     the same cell, as zones cannot cover buildings that block zones, or
-     buildings override cell plants. If both somehow exist on a cell, enable
-     auto-cutting if either owning growing container has auto-cutting `ON`.
+     the same cell. If both exist on a cell, auto-cutting is enabled if either
+     owning growing container has auto-cutting `ON`.
 4. Non-eligible plants (wild plants outside growing zones/facilities, or
    plants in zones/facilities with auto-cutting `OFF`):
    - Do **not** place a `CutPlant` designation.
-   - Keep or drop tracking based on toggle behavior (see Section 5.5).
+   - Move from `pendingBlights` to `deferredBlights` (keeping `spawnTick`) so
+     subsequent re-evaluations only run every `TickRareInterval` or when a
+     zone/facility is toggled `ON`.
 
 ## 5.4 Cut Designation and Replanting
 When an eligible plant reaches `elapsed >= delayTicks`:
 
 - Check if `map.designationManager.DesignationOn(plant,
   DesignationDefOf.CutPlant)` is already non-null.
-  - If already designated, remove the blight from the pending queue (no
-    duplicate designation).
-- If a `DesignationDefOf.HarvestPlant` designation exists on `plant`, remove
-  it or leave RimWorld's `AddDesignation` rules intact; standard RimWorld
-  allows `CutPlant` to take precedence or replace harvest designations.
-  Specifically, remove `HarvestPlant` if present on the blighted plant so
-  pawns prioritize cutting the blight instead of harvesting, then add
-  `new Designation(plant, DesignationDefOf.CutPlant)`.
+  - If already designated, remove the blight from the current tracker (no
+    duplicate designation or notification).
+- Call `map.designationManager.TryRemoveDesignationOn(plant,
+  DesignationDefOf.HarvestPlant)` so pawns prioritize cutting the blight
+  instead of harvesting.
 - Add the designation via:
   `map.designationManager.AddDesignation(new Designation(plant,
   DesignationDefOf.CutPlant));`
-- Once designated, remove the blight from the pending-designation queue so it
-  is not re-designated if the player manually cancels the designation later.
+- Once designated, remove the blight from the tracker so it is not
+  re-designated if the player manually cancels the designation later.
 - **Notification Message**:
-  - Track newly designated plants during the current evaluation pass (e.g.,
-    one `MapComponentTick()` or immediate toggle evaluation).
-  - If at least one plant is newly marked for `CutPlant` and
-    `AutoCutBlightMod.Settings.NotifyOnAutoCut` is `true`, display an in-game
-    message at that exact timing via `Verse.Messages.Message`:
-    - Text: `"AutoCutBlight.AutoCutMessage".Translate(newlyMarkedPlants.Count)`
-    - Look targets: `new LookTargets(newlyMarkedPlants)` (so clicking the
+  - Collect newly designated plants in `scratchMarkedPlants` during the
+    evaluation pass.
+  - After evaluating trackers in `EvaluateDueBlights`, if
+    `scratchMarkedPlants.Count > 0` and
+    `AutoCutBlightMod.Settings.NotifyOnAutoCut` is `true`, display a single
+    in-game message via `Verse.Messages.Message`:
+    - Text: `AutoCutBlightLocalization.Translate(
+      "AutoCutBlight.AutoCutMessage", scratchMarkedPlants.Count)`
+    - Look targets: `new LookTargets(scratchMarkedPlants)` (so clicking the
       message focuses the marked plant(s))
     - Message type: `MessageTypeDefOf.NeutralEvent`
   - If `NotifyOnAutoCut` is `false`, or if no new `CutPlant` designation was
-    added (e.g., the plant already had `CutPlant`), do not display a message.
+    added, do not display a message.
 - **Replanting**:
   - No custom sowing logic is required. Once a colonist cuts the designated
     blighted plant, RimWorld's vanilla growing AI (`WorkGiver_GrowerSow`)
@@ -294,26 +357,30 @@ When an eligible plant reaches `elapsed >= delayTicks`:
 ## 5.5 Edge Cases
 1. **Dynamic change of `CutDelayTicks` in Mod Options**:
    - Because `spawnTick` is stored rather than `deadlineTick`, lowering or
-     raising `CutDelayTicks` mid-game immediately applies to all pending
+     raising `CutDelayTicks` mid-game immediately applies to all tracked
      blights on the next `MapComponentTick()`.
-2. **Toggling facility from `OFF` to `ON` while blights already exist**:
-   - Retain pending blights in tracking (or scan `Blight` things in
-     `map.listerThings.ThingsOfDef(ThingDefOf.Blight)` when a zone/facility is
-     toggled `ON`).
+2. **Toggling facility or zone `OFF` to `ON` with existing blights**:
+   - Because `deferredBlights` retains pending blights with their original
+     `spawnTick`, toggling a `Zone_Growing` from `OFF` to `ON` (when
+     `disabledZoneIds.Remove(zone.ID)` returns `true`) or toggling a spawned
+     building's `CompAutoCutBlight` from `OFF` to `ON` immediately calls
+     `EvaluateDueBlights(AutoCutBlightMod.Settings.CutDelayTicks,
+     includeDeferred: true)`.
    - Any existing blighted plant in that zone/facility whose
-     `currentTick - spawnTick >= delayTicks` is marked for cutting on the
-     next tick (or immediately upon toggle).
+     `currentTick - spawnTick >= delayTicks` is marked for cutting right away.
 3. **Toggling facility from `ON` to `OFF` before delay expires**:
-   - When `delayTicks` elapses, eligibility returns `false`, so no `CutPlant`
-     designation is added.
+   - When `delayTicks` elapses, `IsPlantEligible` returns `false`, so no
+     `CutPlant` designation is added and the blight moves to `deferredBlights`.
    - Any `CutPlant` designation already placed before toggling `OFF` remains
      until completed or manually canceled by the player.
 4. **Plant dies or blight is manually cut before delay expires**:
-   - Despawned/destroyed `Blight` or `Plant` entries are pruned cleanly with
-     no errors.
+   - `Thing.DeSpawn` prefix and `IsValidBlightedPlant` prune despawned or
+     destroyed `Blight`/`Plant` entries cleanly with no errors.
 5. **Zone deletion or cell shrinking**:
-   - Hook `Zone.Deregister()` (or prune dead zones during `ExposeData()` and
-     `MapComponentTick()`) to remove deleted zones from persisted state.
+   - Harmony **prefix** on `Zone.Deregister()` calls
+     `NotifyZoneDeregistered(__instance)` while `__instance.Map` is still
+     valid, and `PruneStaleZoneIds()` runs in `FinalizeInit()` and
+     `ExposeData()` (`Saving` and `PostLoadInit`) to remove stale zone IDs.
 6. **Building minification / reinstallation / gravship or map transfer**:
    - Because building toggle state lives on `CompAutoCutBlight`, uninstalling
      (`MinifiedThing`) and reinstalling a hydroponics basin or bonsai pot
@@ -330,44 +397,87 @@ When an eligible plant reaches `elapsed >= delayTicks`:
 # 6. Save Data Persistence
 
 ## 6.1 Zone Toggle State (`MapComponent_AutoCutBlight`)
-- Store disabled zone IDs (or `Dictionary<Zone, bool>` / `HashSet<int>`) in
-  `MapComponent_AutoCutBlight.ExposeData()`.
-- Recommended representation: `HashSet<int> disabledZoneIds` (storing only
-  zones explicitly toggled `OFF`, since default is `ON`).
+- Store disabled zone IDs in `HashSet<int> disabledZoneIds` (protected by
+  `zoneLock`), storing only zones explicitly toggled `OFF` since the default
+  is `ON`.
   - Keyed by `zone.ID` (`Verse.Zone.ID`, which RimWorld persists via
     `Scribe_Values.Look(ref ID, "ID")`).
   - Advantages:
-    - O(1) lookup.
+    - `O(1)` lookup.
     - New zones and pre-mod saves automatically default to `ON` (`true`) with
       zero migration code.
     - No `ILoadReferenceable` dangling-reference warnings if a zone is deleted.
-  - Prune `disabledZoneIds` in `FinalizeInit()` and `ExposeData()` (before
-    saving) against `map.zoneManager.AllZones` so stale IDs never accumulate.
+- In `ExposeData()` (under `evalLock`):
+  - Before saving (`LoadSaveMode.Saving`), prune stale zone IDs via
+    `PruneStaleZoneIds()` and copy `disabledZoneIds` into a local
+    `scribeDisabledZoneIds` snapshot before `Scribe_Collections.Look(ref
+    scribeDisabledZoneIds, "disabledZoneIds", LookMode.Value)`.
+  - On `LoadSaveMode.LoadingVars` and `LoadSaveMode.PostLoadInit`, assign
+    `disabledZoneIds` safely under `zoneLock`.
+  - Prune `disabledZoneIds` against `map.zoneManager.AllZones` in
+    `FinalizeInit()`, on `Saving`, and on `PostLoadInit` so stale IDs never
+    accumulate.
 
 ## 6.2 Building Toggle State (`CompAutoCutBlight`)
+- Store toggle state in `int autoCutEnabled = 1` accessed via `Volatile.Read`
+  and `Interlocked.Exchange` / `Volatile.Write`.
 - In `CompAutoCutBlight.PostExposeData()`:
   - `base.PostExposeData();`
-  - `Scribe_Values.Look(ref autoCutEnabled, "autoCutEnabled", true);`
+  - Copy `AutoCutEnabled` into a local `bool enabled`, call
+    `Scribe_Values.Look(ref enabled, "autoCutEnabled", true);`, and write back
+    via `Volatile.Write(ref autoCutEnabled, enabled ? 1 : 0);`.
 - Default value `true` guarantees:
   - Newly constructed facilities default to `ON`.
   - Pre-existing facilities in saves created before installing this mod
     default to `ON`.
 
-## 6.3 Pending Blight Timers (`MapComponent_AutoCutBlight`)
-- Persist `Dictionary<Blight, int> blightSpawnTicks` in
+## 6.3 Pending and Deferred Blight Timers (`MapComponent_AutoCutBlight`)
+- Persist combined `pendingBlights` and `deferredBlights` entries in
   `MapComponent_AutoCutBlight.ExposeData()` using
-  `Scribe_Collections.Look(ref blightSpawnTicks, "blightSpawnTicks",
-  LookMode.Reference, LookMode.Value, ref tmpBlightsWorkingList,
-  ref tmpTicksWorkingList)`.
-- Before saving (`Scribe.mode == LoadSaveMode.Saving`) and on
-  `LoadSaveMode.PostLoadInit`, prune null, destroyed, or despawned `Blight`
-  keys so no invalid references are written or retained.
+  `Scribe_Collections.Look(ref scribeBlightTicks, "blightSpawnTicks",
+  LookMode.Reference, LookMode.Value, ref tmpBlightKeys,
+  ref tmpBlightValues)`.
+- On `LoadSaveMode.Saving`:
+  - Prune invalid blights from both `pendingBlights` and `deferredBlights` via
+    `PruneInvalidBlightsLocked`, merge both trackers into `scribeBlightTicks`
+    (`CopyEntriesTo` + `AddEntriesTo`), serialize, and clear
+    `scribeBlightTicks`.
+- On `LoadSaveMode.PostLoadInit`:
+  - Load `scribeBlightTicks` into `pendingBlights.ReplaceAll(...)`, clear
+    `deferredBlights`, clear working buffers (`scribeBlightTicks`,
+    `tmpBlightKeys`, `tmpBlightValues`), and call `PruneInvalidBlightsLocked`.
+- Also prune invalid blights in `FinalizeInit()`.
 
 ---
 
 # 7. Localization Specification
 
-Provide keyed XML translation files under `Languages/<Lang>/Keyed/`.
+Provide keyed XML translation files under `Languages/<Lang>/Keyed/`, loaded
+from the mod root via `LoadFolders.xml` (`/` then `1.7` under `<v1.7>`).
+
+Runtime resolution (`AutoCutBlightLocalization`, `KeyedTranslationCatalog`,
+and `AutoCutBlightLocalizationLogic`):
+
+- `AutoCutBlightLocalizationKeys` centralizes all 10 translation key
+  constants and exposes `AllKeys`.
+- `AutoCutBlightLocalization.Initialize(modRootDir)` locates the `Languages`
+  directory (checking `modRootDir` first, then walking up to 5 parent
+  directories from the assembly path) and configures `KeyedTranslationCatalog`.
+- `AutoCutBlightLocalization.Translate(...)` checks
+  `activeLanguage.HaveTextForKey(key, allowPlaceholders: false)` on
+  `LanguageDatabase.activeLanguage` first; if missing (for unsupported
+  languages or partial translations), it falls back via
+  `KeyedTranslationCatalog`:
+  1. `Languages/<activeLanguageFolder>/Keyed/AutoCutBlight.xml`
+  2. `Languages/<legacyLanguageFolder>/Keyed/AutoCutBlight.xml`
+  3. `Languages/English/Keyed/AutoCutBlight.xml`
+  4. `LanguageDatabase.defaultLanguage`
+  5. The raw `key` string itself
+- Path segments are validated against empty values, `.` / `..`, and path
+  separators (`/`, `\`, `:`) before accessing files; XML parsing uses
+  `FrozenDictionary` caching and safe `CultureInfo.InvariantCulture`
+  formatting.
+
 Use consistent keys across all four supported languages:
 
 - `AutoCutBlight.SettingsTitle`
@@ -481,50 +591,80 @@ File: `Languages/ChineseTraditional/Keyed/AutoCutBlight.xml`
 Separate pure domain logic from RimWorld/Unity runtime adapters so core logic
 is testable without a running game instance:
 
-- `AutoCutBlightSettingsLogic` (pure C#):
-  - Constants `MinCutDelayTicks = 10`, `MaxCutDelayTicks = 180000`,
-    `DefaultCutDelayTicks = 10`, `DefaultNotifyOnAutoCut = true`.
-  - `ClampCutDelayTicks(int value)` and `TicksToHours(int ticks, int
-    ticksPerHour)`.
-- `BlightDelayTracker` (pure C#, thread-safe via `Lock` / synchronization):
-  - Tracks `(id -> spawnTick)` and evaluates due items given
-    `(currentTick, delayTicks)`.
-  - Unit-testable in isolation using `dotnet test`.
+- Pure C# domain logic (`AutoCutBlight/Core/`):
+  - `AutoCutBlightSettingsLogic`: constants (`MinCutDelayTicks = 10`,
+    `MaxCutDelayTicks = 180000`, `DefaultCutDelayTicks = 10`,
+    `DefaultNotifyOnAutoCut = true`), `ClampCutDelayTicks`, and
+    `TicksToHours`.
+  - `AutoCutBlightToggleLogic`: `ResolveGroupTargetState` for uniform
+    multi-selection toggle resolution.
+  - `BlightDelayTracker<TKey>`: thread-safe (`Lock`) tick-bucketed tracker
+    (`SortedDictionary<int, HashSet<TKey>>` + `Dictionary<TKey, int>` +
+    `minSpawnTick`) providing `O(1)` `HasDue` and `O(K)` `CollectDue`.
+  - `AutoCutBlightLocalizationKeys`: constant registry (`AllKeys`) for all 10
+    keyed strings.
+  - `AutoCutBlightLocalizationLogic`: pure file-path resolution with path
+    segment validation, `LanguageData` XML parsing, template fallback, and
+    safe formatting.
+  - `KeyedTranslationCatalog`: thread-safe immutable-snapshot and
+    `ConcurrentDictionary` cache for keyed translation files.
 - RimWorld integration layer:
-  - `AutoCutBlightMod` & `AutoCutBlightSettings`
-  - `CompProperties_AutoCutBlight` & `CompAutoCutBlight`
-  - `Command_AutoCutBlight` (`Command_Toggle` subclass)
-  - `MapComponent_AutoCutBlight`
-  - `AutoCutBlightStartup` (`[StaticConstructorOnStartup]` for Harmony
-    patching and `ThingDef` comp injection)
-  - Harmony patches:
+  - `AutoCutBlightMod` & `AutoCutBlightSettings` (`Settings/`)
+  - `AutoCutBlightLocalization` (`Localization/`)
+  - `CompProperties_AutoCutBlight` & `CompAutoCutBlight` (`Gizmos/`)
+  - `Command_AutoCutBlight` (`Gizmos/`, `Command_Toggle` subclass)
+  - `MapComponent_AutoCutBlight` (`Map/`, lock order: `evalLock -> zoneLock /
+    tracker locks`)
+  - `AutoCutBlightStartup` (`Startup/`, `[StaticConstructorOnStartup]` for
+    Harmony patching with ID `"HiroakiYamamoto.AutoCutBlight"` and `ThingDef`
+    comp injection)
+  - Harmony patches (`Patches/AutoCutBlightPatches.cs`):
     - `Zone_Growing.GetGizmos` (postfix to append toggle gizmo)
-    - `Zone.Deregister` (postfix to clean up zone toggle state)
+    - `Zone.Deregister` (prefix to clean up zone toggle state while `Map` is
+      still valid)
     - `Blight.SpawnSetup` (postfix to record blight occurrence tick)
-    - `Blight.DeSpawn` (postfix to remove cleared/destroyed blight)
+    - `Thing.DeSpawn` (prefix filtering `__instance is Blight` to remove
+      cleared/destroyed blight while `Map` is still valid)
 
 ## 8.2 Verification Plan
 1. **Automated Unit Tests (`dotnet test --no-restore -c Debug`)**:
-   - Delay clamping below `10`, within `[10, 180000]`, and above `180000`.
-   - Due-tick evaluation at boundary `elapsed == delayTicks - 1` (not due) and
-     `elapsed == delayTicks` (due).
-   - Dynamic delay update while blights are pending.
-   - Multi-selection target state resolution (`all ON -> OFF`, `all OFF -> ON`,
-     `mixed -> ON`).
-   - Thread-safety test on `BlightDelayTracker` under concurrent access.
+   - `AutoCutBlightSettingsLogicTests`: defaults, delay clamping below `10`,
+     within `[10, 180000]`, and above `180000`, and `TicksToHours`
+     conversion (including non-positive `ticksPerHour`).
+   - `AutoCutBlightToggleLogicTests`: multi-selection target state resolution
+     (`all ON -> OFF`, `all OFF -> ON`, `mixed -> ON`, `empty -> ON`).
+   - `BlightDelayTrackerTests`: exact tick boundary (`delayTicks - 1` vs
+     `delayTicks`), dynamic delay update, multi-bucket `minSpawnTick`
+     maintenance, `overwriteExisting: false` baseline preservation,
+     `Remove`/`ReplaceAll`/`CopyEntriesTo`/`AddEntriesTo`, and concurrent
+     thread-safety.
+   - `AutoCutBlightLocalizationLogicTests`: language file resolution, legacy
+     folder fallback, missing-file English fallback, invalid path segment
+     rejection, invalid XML handling, template fallback and formatting,
+     catalog cache invalidation, thread-safe concurrent lookups/root switches,
+     and key consistency across the repository's 4 language files.
+   - `LocalizationConfigurationTests`: `LoadFolders.xml` `<v1.7>` folder
+     order (`/` before `1.7`) and verification that all 4 keyed XML files
+     contain every key in `AutoCutBlightLocalizationKeys.AllKeys` with no
+     duplicates or empty values.
 2. **In-Game Integration Checklist**:
    - Verify Mod Options renders ticks-per-hour text, numeric input field (no
-     slider, enforcing `10..180000`), and the notification checkbox (default
-     `ON`), and persists all settings across restarts.
+     slider, enforcing `10..180000`), range/hours sub-label, and the
+     notification checkbox (default `ON`), and persists all settings across
+     restarts.
    - Verify toggle gizmo defaults to `ON` on growing zones, hydroponics
      basins, plant pots, bonsai pots, and mod-added `IPlantToGrowSettable`
      buildings.
-   - Verify multi-selecting multiple zones/buildings toggles all selected
-     items uniformly.
-   - Verify blighted plants are designated `CutPlant` after the configured
-     tick delay when `ON`, ignored when `OFF`, and cut/replanted by pawns.
+   - Verify multi-selecting multiple zones/buildings (including mixed
+     selections) toggles all selected items uniformly.
+   - Verify blighted plants are designated `CutPlant` (removing any
+     `HarvestPlant` designation) after the configured tick delay when `ON`,
+     deferred and ignored when `OFF`, immediately evaluated when toggled `ON`,
+     and cut/replanted by pawns.
    - Verify the auto-cut notification message appears at designation time
-     when the Mod Options checkbox is `ON` and is suppressed when `OFF`.
-   - Verify save/load restores both facility toggle states and pending blight
-     timers, and cleanly loads pre-existing saves without errors.
-   - Verify all 4 languages load cleanly without missing translation keys.
+     with `LookTargets` when the Mod Options checkbox is `ON` and is
+     suppressed when `OFF`.
+   - Verify save/load restores both facility toggle states and pending/deferred
+     blight timers, and cleanly loads pre-existing saves without errors.
+   - Verify all 4 languages (and English fallback for unsupported languages)
+     load cleanly without missing translation keys.
