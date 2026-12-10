@@ -26,7 +26,8 @@ blight occurring on plants in growing zones, etc.
     - Bonsai pots or plant pots capable of growing plants
     - Mod-added buildings that the base game recognizes as plant-growing
       facilities
-- Language definition files. Supported languages are as follows:
+- Language definition files. Supported languages are as follows
+  (By default, English):
   - English
   - Japanese
   - Taiwanese (Traditional Chinese)

@@ -38,8 +38,12 @@ namespace AutoCutBlight {
       ArgumentNullException.ThrowIfNull(setState);
 
       this.setState = setState;
-      defaultLabel = "AutoCutBlight.GizmoLabel".Translate();
-      defaultDesc = "AutoCutBlight.GizmoDesc".Translate();
+      defaultLabel = AutoCutBlightLocalization.Translate(
+        "AutoCutBlight.GizmoLabel"
+      );
+      defaultDesc = AutoCutBlightLocalization.Translate(
+        "AutoCutBlight.GizmoDesc"
+      );
       icon = GetCutAllBlightIcon();
       activateIfAmbiguous = true;
       groupKey = ToggleGroupKey;

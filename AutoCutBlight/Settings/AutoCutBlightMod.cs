@@ -22,6 +22,7 @@ namespace AutoCutBlight {
     /// </summary>
     /// <param name="content">RimWorld mod content pack metadata.</param>
     public AutoCutBlightMod(ModContentPack content) : base(content) {
+      AutoCutBlightLocalization.Initialize(content?.RootDir);
       settings = GetSettings<AutoCutBlightSettings>();
       settings.Clamp();
       cutDelayBuffer = settings.CutDelayTicks.ToString();
@@ -29,7 +30,9 @@ namespace AutoCutBlight {
 
     /// <inheritdoc/>
     public override string SettingsCategory() {
-      return "AutoCutBlight.SettingsTitle".Translate();
+      return AutoCutBlightLocalization.Translate(
+        "AutoCutBlight.SettingsTitle"
+      );
     }
 
     /// <inheritdoc/>
@@ -48,13 +51,18 @@ namespace AutoCutBlight {
       listing.Begin(inRect);
 
       listing.Label(
-        "AutoCutBlight.TicksPerHourInfo".Translate(GenDate.TicksPerHour)
+        AutoCutBlightLocalization.Translate(
+          "AutoCutBlight.TicksPerHourInfo",
+          GenDate.TicksPerHour
+        )
       );
       listing.Gap(6f);
 
       listing.Label(
-        "AutoCutBlight.CutDelayLabel".Translate(),
-        tooltip: "AutoCutBlight.CutDelayTooltip".Translate()
+        AutoCutBlightLocalization.Translate("AutoCutBlight.CutDelayLabel"),
+        tooltip: AutoCutBlightLocalization.Translate(
+          "AutoCutBlight.CutDelayTooltip"
+        )
       );
 
       int delayTicks = current.CutDelayTicks;
@@ -70,18 +78,22 @@ namespace AutoCutBlight {
         current.CutDelayTicks,
         GenDate.TicksPerHour
       );
-      listing.SubLabel(
-        $"{"AutoCutBlight.CutDelayRangeNote".Translate()} ({hours:0.##} h)",
-        1f
+      string rangeNote = AutoCutBlightLocalization.Translate(
+        "AutoCutBlight.CutDelayRangeNote"
       );
+      listing.SubLabel($"{rangeNote} ({hours:0.##} h)", 1f);
 
       listing.Gap(12f);
 
       bool notify = current.NotifyOnAutoCut;
       listing.CheckboxLabeled(
-        "AutoCutBlight.NotifyOnAutoCutLabel".Translate(),
+        AutoCutBlightLocalization.Translate(
+          "AutoCutBlight.NotifyOnAutoCutLabel"
+        ),
         ref notify,
-        "AutoCutBlight.NotifyOnAutoCutTooltip".Translate()
+        AutoCutBlightLocalization.Translate(
+          "AutoCutBlight.NotifyOnAutoCutTooltip"
+        )
       );
       current.NotifyOnAutoCut = notify;
 

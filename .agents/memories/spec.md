@@ -24,6 +24,7 @@ sowing behavior.
 AutoCutBlight/
   About/
     About.xml
+  LoadFolders.xml
   1.7/
     Assemblies/
       AutoCutBlight.dll

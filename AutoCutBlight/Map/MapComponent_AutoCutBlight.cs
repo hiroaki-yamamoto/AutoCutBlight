@@ -225,7 +225,8 @@ namespace AutoCutBlight {
         && AutoCutBlightMod.Settings.NotifyOnAutoCut
       ) {
         Messages.Message(
-          "AutoCutBlight.AutoCutMessage".Translate(
+          AutoCutBlightLocalization.Translate(
+            "AutoCutBlight.AutoCutMessage",
             scratchMarkedPlants.Count
           ),
           new LookTargets(scratchMarkedPlants),
