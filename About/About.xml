@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ModMetaData>
   <name>AutoCutBlight</name>
-  <author>Hiroaki Yamamoto</author>
+  <authors>
+    <li>Hiroaki Yamamoto</li>
+    <li>Gemini</li>
+  </authors>
   <packageId>HiroakiYamamoto.AutoCutBlight</packageId>
   <supportedVersions>
     <li>1.7</li>
