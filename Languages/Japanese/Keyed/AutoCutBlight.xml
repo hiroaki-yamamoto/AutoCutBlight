@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <AutoCutBlight.SettingsTitle>AutoCutBlight</AutoCutBlight.SettingsTitle>
+  <AutoCutBlight.CutDelayLabel>病害発生から伐採指示までの待機時間 (tick)</AutoCutBlight.CutDelayLabel>
+  <AutoCutBlight.CutDelayTooltip>植物が病害に感染してから伐採指示を出すまでのゲーム内tick数です（10～180,000、既定値: 10）。</AutoCutBlight.CutDelayTooltip>
+  <AutoCutBlight.TicksPerHourInfo>参考: ゲーム内1時間あたりの経過tick数 = {0} ticks</AutoCutBlight.TicksPerHourInfo>
+  <AutoCutBlight.CutDelayRangeNote>指定範囲: 10 ～ 180,000 ticks（既定値: 10）</AutoCutBlight.CutDelayRangeNote>
+  <AutoCutBlight.NotifyOnAutoCutLabel>病害の自動伐採時にメッセージを表示</AutoCutBlight.NotifyOnAutoCutLabel>
+  <AutoCutBlight.NotifyOnAutoCutTooltip>オンにすると、病害植物の自動伐採を指定したタイミングでゲーム内にメッセージを表示します。</AutoCutBlight.NotifyOnAutoCutTooltip>
+  <AutoCutBlight.AutoCutMessage>病害植物 {0} 本の自動伐採を指定しました。</AutoCutBlight.AutoCutMessage>
+  <AutoCutBlight.GizmoLabel>病害の自動伐採</AutoCutBlight.GizmoLabel>
+  <AutoCutBlight.GizmoDesc>オンにすると、この栽培ゾーンや栽培設備で発生した病害植物を、設定時間の経過後に自動で伐採対象として指定します。</AutoCutBlight.GizmoDesc>
+</LanguageData>

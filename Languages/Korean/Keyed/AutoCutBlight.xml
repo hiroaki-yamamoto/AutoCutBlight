@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <AutoCutBlight.SettingsTitle>AutoCutBlight</AutoCutBlight.SettingsTitle>
+  <AutoCutBlight.CutDelayLabel>역병 발생 후 베기 지정까지의 대기 시간 (틱)</AutoCutBlight.CutDelayLabel>
+  <AutoCutBlight.CutDelayTooltip>작물이 역병에 걸린 후 자동으로 베기 지정을 내릴 때까지 대기할 게임 내 틱 수입니다 (10 ~ 180,000, 기본값: 10).</AutoCutBlight.CutDelayTooltip>
+  <AutoCutBlight.TicksPerHourInfo>참고: 게임 내 1시간당 경과 틱 수 = {0} ticks</AutoCutBlight.TicksPerHourInfo>
+  <AutoCutBlight.CutDelayRangeNote>설정 범위: 10 - 180,000 ticks (기본값: 10)</AutoCutBlight.CutDelayRangeNote>
+  <AutoCutBlight.NotifyOnAutoCutLabel>역병 자동 베기 시 메시지 표시</AutoCutBlight.NotifyOnAutoCutLabel>
+  <AutoCutBlight.NotifyOnAutoCutTooltip>활성화하면 역병에 걸린 작물을 자동으로 베기 지정할 때 게임 내 메시지를 표시합니다.</AutoCutBlight.NotifyOnAutoCutTooltip>
+  <AutoCutBlight.AutoCutMessage>역병에 걸린 작물 {0}그루에 자동 베기를 지정했습니다.</AutoCutBlight.AutoCutMessage>
+  <AutoCutBlight.GizmoLabel>역병 자동 베기</AutoCutBlight.GizmoLabel>
+  <AutoCutBlight.GizmoDesc>활성화하면 이 재배 구역이나 재배 시설에서 발생한 역병 작물을 설정된 대기 시간 이후 자동으로 베기 지정합니다.</AutoCutBlight.GizmoDesc>
+</LanguageData>

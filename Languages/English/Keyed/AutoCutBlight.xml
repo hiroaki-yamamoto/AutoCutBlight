@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <AutoCutBlight.SettingsTitle>AutoCutBlight</AutoCutBlight.SettingsTitle>
+  <AutoCutBlight.CutDelayLabel>Delay before marking blighted plants (ticks)</AutoCutBlight.CutDelayLabel>
+  <AutoCutBlight.CutDelayTooltip>Number of in-game ticks after blight appears before plants are marked for cutting (10 to 180,000; default: 10).</AutoCutBlight.CutDelayTooltip>
+  <AutoCutBlight.TicksPerHourInfo>Note: 1 in-game hour = {0} ticks.</AutoCutBlight.TicksPerHourInfo>
+  <AutoCutBlight.CutDelayRangeNote>Range: 10 - 180,000 ticks (Default: 10)</AutoCutBlight.CutDelayRangeNote>
+  <AutoCutBlight.NotifyOnAutoCutLabel>Show message when auto-cutting blight</AutoCutBlight.NotifyOnAutoCutLabel>
+  <AutoCutBlight.NotifyOnAutoCutTooltip>When enabled, displays an in-game message when blighted plants are automatically marked for cutting.</AutoCutBlight.NotifyOnAutoCutTooltip>
+  <AutoCutBlight.AutoCutMessage>Auto-cut designated for {0} blighted plant(s).</AutoCutMessage>
+  <AutoCutBlight.GizmoLabel>Auto-cut blight</AutoCutBlight.GizmoLabel>
+  <AutoCutBlight.GizmoDesc>When enabled, blighted plants in this growing zone or facility are automatically marked for cutting after the configured delay.</AutoCutBlight.GizmoDesc>
+</LanguageData>

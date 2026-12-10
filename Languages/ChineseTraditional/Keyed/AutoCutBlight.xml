@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <AutoCutBlight.SettingsTitle>AutoCutBlight</AutoCutBlight.SettingsTitle>
+  <AutoCutBlight.CutDelayLabel>枯萎病發生後標記砍除的延遲時間 (ticks)</AutoCutBlight.CutDelayLabel>
+  <AutoCutBlight.CutDelayTooltip>植物感染枯萎病後，經過多少遊戲內 ticks 才自動標記為砍除（範圍：10 至 180,000，預設：10）。</AutoCutBlight.CutDelayTooltip>
+  <AutoCutBlight.TicksPerHourInfo>說明：遊戲內每 1 小時經過的 tick 數 = {0} ticks</AutoCutBlight.TicksPerHourInfo>
+  <AutoCutBlight.CutDelayRangeNote>可設定範圍：10 - 180,000 ticks（預設：10）</AutoCutBlight.CutDelayRangeNote>
+  <AutoCutBlight.NotifyOnAutoCutLabel>自動砍除枯萎植物時顯示訊息</AutoCutBlight.NotifyOnAutoCutLabel>
+  <AutoCutBlight.NotifyOnAutoCutTooltip>開啟後，在自動標記砍除染病植物時於遊戲內顯示通知訊息。</AutoCutBlight.NotifyOnAutoCutTooltip>
+  <AutoCutBlight.AutoCutMessage>已自動標記砍除 {0} 株枯萎植物。</AutoCutMessage>
+  <AutoCutBlight.GizmoLabel>自動砍除枯萎植物</AutoCutBlight.GizmoLabel>
+  <AutoCutBlight.GizmoDesc>開啟後，此種植區或種植設施中的染病植物將在經過設定的延遲時間後自動標記為砍除。</AutoCutBlight.GizmoDesc>
+</LanguageData>
